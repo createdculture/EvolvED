@@ -3,3 +3,8 @@
 SYSEX/
 vst/build/
 local/
+__pycache__/
+*.rom
+*.hex
+*.wav
+dist/

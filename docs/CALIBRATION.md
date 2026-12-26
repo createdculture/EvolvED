@@ -1,4 +1,4 @@
-# Calibration: what is known (0.1.3; the sound engine is 0.1.2's)
+# Calibration: what is known (the sound engine of 0.1.2 to 0.2.0)
 
 Reference: [Bluebox](https://github.com/zerosize-audio/bluebox) running the instrument's own firmware (Main 3.0, DSP 3.5) into its
 component-level model of the voice board, set to nominal parts and stock converter headroom. The firmware side is the real thing. The analog

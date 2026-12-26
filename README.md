@@ -1,25 +1,61 @@
-# EvolvED DSI 0.1.3 (test build), by Granular Drift
+# EvolvED
 
-A fork of **[Morpho-PE](https://github.com/sd88me/mpc-vst-morpho-PE) by sd88me**, whose work this is built on: the program format, the
-firmware measurements, the DSP section, the sequencer and the screens. Licence: GPL-3.0-or-later, as the original (see LICENSE). If you
-publish the plugin, publish this source with it. Plugin wrapper and screen tools: open-mpc/mpc-vst-plugins (MIT).
-Not affiliated with or endorsed by Dave Smith Instruments or Sequential.
+A four-voice analog/digital hybrid synthesizer for Akai Force and standalone MPC, by **Granular Drift**.
+Two analog-style oscillators, two digital wave oscillators, a stereo filter, tuned feedback, three delays and a 4 x 16 step sequencer.
 
-Changed on 2026-12-25 and 26 from Morpho-PE 1.0.4:
-- New analog section (src/curtis.h), four voices at once in NEON; High 2x is the default quality
-- 0.1.1: filter rebuilt after the voice chip's circuit as documented by [Bluebox](https://github.com/zerosize-audio/bluebox) (Nikita
-  Griaznov, MIT/Apache-2.0): level bass at any resonance, mild 2-pole resonance. 0.1.0's own 2-pole design was wrong and is gone
-- 0.1.3: single-cycle WAV files load as waves: `097-Name.wav` goes to slot 97, a file without a number to the next free slot of 97-128.
-  The wave dial shows a name (from the file, or a word for the tone). Empty user slots repeat waves 1-32, as on a new instrument
-- 0.1.2: settings follow the instrument's own firmware (Main 3.0 with DSP 3.5, run in Bluebox): cutoff, resonance, envelope amounts and
-  sustains, velocity, split, LFO polarity, oscillator, noise and feedback levels, converter clipping, tuned feedback pitch
-- Small left/right filter differences
-- FILTER tab: Model (Curtis / Classic), Tune, Env Depth, Drive
-- Digitally clocked oscillators without drift (Osc Slop still adds it)
-- Output pan uses the instrument's own gain table; 32-bit float output
-- Fixed: a voice going silent for good when modulation took Distortion to zero
-- Fixed: a read past the end of the delay memory
-- Fixed: Quality, Voices, Output Trim, Seq Run and Clock were not saved with a project
+**EvolvED is a fork of [Morpho-PE](https://github.com/sd88me/mpc-vst-morpho-PE) by [sd88me](https://github.com/sd88me)**, who created the
+plugin: the program format, the firmware research, the sequencer, the effects and the screens. EvolvED adds a new analog section and
+calibrates it. Everyone whose work is in here is listed in [CREDITS.md](CREDITS.md).
 
-Your own files (.syx banks, wave files) go in `MPC Documents/EvolvED DSI` on the drive that holds the plugin. If that is empty, Morpho-PE's
-SYSEX folder on the same drive is read. Filter status: docs/CALIBRATION.md. Original documentation: docs/README-Morpho-PE.md.
+![The oscillator page (offline preview)](docs/img/evolved.png)
+
+## Install
+
+You need the zip from this repository's Releases page and external plugins turned on (Preferences > Enhancements).
+With [Akai's plugin SDK](https://github.com/inmusic-software/mpc-plugin-builder-sdk) on your computer:
+
+```
+python3 tools/mpc_remote.py <device address> update EvolvED-0.2.0.zip
+```
+
+Add `--drive N` to install to an external drive. Save your project first: this restarts the MPC software.
+
+Coming from a test version called "EvolvED DSI"? Remove that one first. Projects should find the new one, because its plugin id is the same.
+Banks and waves in the old `MPC Documents/EvolvED DSI` folder are still read as long as the new `EvolvED` folder has none.
+
+## Your own sounds and waves
+
+EvolvED comes with eight sounds of its own and an open set of waves. **It contains no factory programs, waves or firmware.** If you own the
+instruments, put your files in `MPC Documents/EvolvED` on the drive that holds the plugin, then reload the project:
+
+| File | Result |
+|---|---|
+| `.syx` program banks | appear on the BANKS page |
+| the two Prophet VS program ROM images (`.bin`, 32 KB each) | waves 1-95, exact |
+| a single-cycle `.wav` named with a number (`097-Name.wav`) | that wave slot, with its name on the dial |
+| a single-cycle `.wav` without a number | the next free slot of 97-128 |
+| `.syx` waveshape dumps | the slots they were dumped from |
+
+The PROGRAM page's status line shows what was found, for example "9 banks, 95 waves loaded". Some programs are made for the sequencer and
+have the keyboard switched off; the status line then says "Keys off: turn on Seq Run".
+
+## What is different from Morpho-PE
+
+- A new oscillator, filter and amplifier section, modelled on the voice chip's circuit as documented by Bluebox. The original filter is still
+  there: FILTER page, Model, Classic
+- Cutoff, resonance, envelopes, velocity, levels, converter clipping and feedback pitch measured against the instrument's own firmware.
+  Method, numbers and what is still unverified: [docs/CALIBRATION.md](docs/CALIBRATION.md)
+- About half of Morpho-PE's CPU use in a desktop test (not measured on a device)
+- Wave names, single-cycle WAV loading, and several fixes ([CHANGELOG.md](CHANGELOG.md))
+
+## Build
+
+`tools/build.sh` builds both processors' versions and the zip. It needs Python 3, `pip install ziglang`, Chromium for the skin, and a checkout of
+[open-mpc/mpc-vst-plugins](https://github.com/open-mpc/mpc-vst-plugins). Tests: `tools/build.sh test`.
+
+## Licence
+
+GPL-3.0-or-later ([LICENSE](LICENSE)), as Morpho-PE. The shared code in `analog/` and `kit/` is MIT.
+
+EvolvED is an independent project. It is not affiliated with, endorsed by or sponsored by Sequential, Dave Smith Instruments, Focusrite,
+Akai Professional or inMusic. Product names are used only to say what the software works with or was measured against, and belong to their owners.

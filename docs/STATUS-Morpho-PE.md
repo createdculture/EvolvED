@@ -1,3 +1,5 @@
+> Morpho-PE's development notes by sd88me, up to version 1.0.4. EvolvED's changes are in [CHANGELOG.md](../CHANGELOG.md).
+
 # Status (2026-10-06)
 
 ## Done (offline)

@@ -1094,17 +1094,22 @@ static void *pe_create(const char *dir) {
         scan_dir(s, dir);
         scan_dir(s, sub);
         /* The user's files outside the plugin folder, so an update (which replaces that folder) leaves them alone:
-         * <drive>/MPC Documents/EvolvED DSI. Else, if there is nothing yet, whatever Morpho-PE already has next door. */
+         * <drive>/MPC Documents/EvolvED. Else, if there is nothing yet, the folder's name before 0.2.0, or whatever Morpho-PE has next door. */
         snprintf(sub, sizeof sub, "%s/../../MPC Documents", dir);
         DIR *md = opendir(sub);
         if (md) {
             closedir(md);
-            snprintf(sub, sizeof sub, "%s/../../MPC Documents/EvolvED DSI", dir);
+            snprintf(sub, sizeof sub, "%s/../../MPC Documents/EvolvED", dir);
             mkdir(sub, 0755);
             scan_dir(s, sub);
         }
         int nw = 0;
         for (int w = 0; w < PE_NWAVES; w++) nw += s->wave_from_file[w];
+        if (s->nbanks == 1 && !nw) {
+            snprintf(sub, sizeof sub, "%s/../../MPC Documents/EvolvED DSI", dir);
+            scan_dir(s, sub);
+            for (int w = 0; w < PE_NWAVES; w++) nw += s->wave_from_file[w];
+        }
         if (s->nbanks == 1 && !nw) {
             snprintf(sub, sizeof sub, "%s/../sd88me - VST - Morpho-PE/SYSEX", dir);
             scan_dir(s, sub);

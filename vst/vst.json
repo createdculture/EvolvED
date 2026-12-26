@@ -1,10 +1,10 @@
 {
   "browser_images": "../browser_images",
-  "name": "EvolvED DSI",
+  "name": "EvolvED",
   "vendor": "Granular Drift",
   "uid": "GdEv",
-  "version": 103,
-  "so": "evolved_dsi.so",
+  "version": 200,
+  "so": "evolved.so",
   "targets": [
     "armv7",
     "aarch64"

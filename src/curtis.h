@@ -1,5 +1,5 @@
-/* EvolvED DSI analog section: oscillators 1/2, mixer, stereo lowpass and VCA for four voices at once.
- * Part of EvolvED DSI by Granular Drift, a fork of Morpho-PE by sd88me. GPL-3.0-or-later.
+/* EvolvED analog section: oscillators 1/2, mixer, stereo lowpass and VCA for four voices at once.
+ * Part of EvolvED by Granular Drift, a fork of Morpho-PE by sd88me. GPL-3.0-or-later.
  *
  * Each vector lane is one voice, so on ARM four voices cost about what one did in scalar VFP code. Written with the compiler's portable
  * vectors (NEON on the Force, SSE on a Mac or PC). The oscillator and filter equations started from mpc_analog.h (MIT, sd88me).

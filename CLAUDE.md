@@ -1,6 +1,8 @@
-# Morpho-PE: agent guide
+# EvolvED: agent guide
 
-MPC OS VST2 instrument modelled on the DSI Poly Evolver voice. Start with `README.md`, `docs/STATUS.md` and `docs/FIRMWARE.md`,
+A fork of Morpho-PE by sd88me; the rules below are the original's and still apply. Build with `tools/build.sh`.
+
+MPC OS VST2 instrument modelled on the DSI Poly Evolver voice. Start with `README.md`, `docs/CALIBRATION.md` and `docs/FIRMWARE.md`,
 then mpc-vst-plugins' (checked out next to this repo as `../mpc-vst-plugins`) `CLAUDE.md`, `docs/NOTES.md` and `docs/PORTING.md`.
 
 Ground rules:
@@ -11,5 +13,5 @@ Ground rules:
   modelled on, with the disclaimer.
 - `vst/params.json`, `src/patch_tab.h` and `vst/layout.conf` are generated: edit `tools/gen_patch.py` / `tools/gen_layout.py`
   and run `tools/make_layout.sh`. Parameter order is the instrument's and append-only once released.
-- Every release must be catalog-conformant (`release.py --repo sd88me/mpc-vst-morpho-PE --license GPL-3.0-or-later --id morpho-pe`,
+- Every release must be catalog-conformant (`release.py --license GPL-3.0-or-later --id evolved`,
   `catalog_check.py --catalog` OK).

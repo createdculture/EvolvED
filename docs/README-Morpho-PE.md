@@ -1,3 +1,5 @@
+> The original README of Morpho-PE 1.0.4 by sd88me, kept for its detail. EvolvED's own is [here](../README.md).
+
 # Morpho-PE
 
 A four-voice synthesizer for Akai MPC OS 3.x standalone devices (Force, MPC Live / One / X / Key; not MPC OS 2.x, whose skin format
@@ -8,7 +10,7 @@ three-tap delay and output hack, three envelopes, four LFOs, the modulation slot
 sequencer with its trigger modes. Its program is the instrument's own 128 parameters and 64 sequencer steps, so Poly Evolver and
 Evolver program dumps load as they are.
 
-![Morpho-PE on a Force: the Program tab](docs/img/morpho-pe.png)
+![Morpho-PE on a Force: the Program tab](img/morpho-pe.png)
 
 *The name: the Blue Morpho is an iridescent blue butterfly, and to morph is to change form, as the instrument's sounds do.
 Morpho-PE is an independent project, not affiliated with or endorsed by Dave Smith Instruments or Sequential. The PE in the
@@ -17,7 +19,7 @@ name is a nod to the instrument it is modelled on.*
 **Status: version 1.0.** It builds, passes the offline host test and its own engine tests, and has been installed, played and
 CPU-benched on a Force. The analog section is a model, not a measurement of the instrument (see "What is missing"), and the CPU bench
 reports FAIL by its stress thresholds: normal playing uses 13-17 % of a block on a Force at the default Eco quality (4 voices), the
-Q-Link-sweep stress test peaks at about 56 % at p99. See [docs/STATUS.md](docs/STATUS.md) for the current state, the bench numbers
+Q-Link-sweep stress test peaks at about 56 % at p99. See [docs/STATUS.md](STATUS-Morpho-PE.md) for the current state, the bench numbers
 and the open items.
 
 ## Features
