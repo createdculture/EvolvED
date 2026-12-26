@@ -26,7 +26,7 @@ SHAPESEQ = ["Off", "Seq 1", "Seq 2", "Seq 3", "Seq 4"]
 def osc(n, analog):
     sh = ("ashape", 102, 0) if analog else ("wave", 127, 0)
     return [("osc%d_freq" % n, "Osc%d Freq" % n, 120, 24, "note"), ("osc%d_fine" % n, "Osc%d Fine" % n, 100, 50, "cents"),
-            ("osc%d_shape" % n, "Osc%d Shape" % n, sh[1], sh[2], sh[0]), ("osc%d_level" % n, "Osc%d Level" % n, 100, 50 if analog else 0, "int")]
+            ("osc%d_shape" % n, "Osc%d Shape" % n, sh[1], sh[2], sh[0]), ("osc%d_level" % n, "Osc%d Level" % n, 100, 60 if analog else 0, "int")]
 
 def lfo(n):
     return [("lfo%d_freq" % n, "LFO%d Freq" % n, 160, 60, "lfof"), ("lfo%d_shape" % n, "LFO%d Shape" % n, 4, 0, LFO_SHAPES),
@@ -37,7 +37,7 @@ def mod(n):
             ("mod%d_dest" % n, "Mod%d Dest" % n, 68, 0, "dest")]
 
 P = (osc(1, 1) + osc(2, 1) + osc(3, 0) + osc(4, 0) + [
-    ("lpf_freq", "LPF Freq", 164, 120, "int"), ("lpf_env", "LPF Env Amt", 198, 99, "s99"),
+    ("lpf_freq", "LPF Freq", 164, 144, "int"), ("lpf_env", "LPF Env Amt", 198, 99, "s99"),
     ("fenv_a", "FEnv Attack", 110, 0, "int"), ("fenv_d", "FEnv Decay", 110, 40, "int"), ("fenv_s", "FEnv Sustain", 100, 0, "int"),
     ("fenv_r", "FEnv Release", 110, 30, "int"), ("lpf_res", "Resonance", 100, 0, "int"), ("lpf_key", "LPF Key Amt", 100, 0, "int"),
     ("vca_level", "VCA Level", 100, 0, "int"), ("vca_env", "VCA Env Amt", 100, 100, "int"),
@@ -109,7 +109,7 @@ EXTRA = [
     {"key": "trim", "name": "Output Trim", "min": 0, "max": 30, "default": 18, "display": "int", "dynamic_display": True},
     # EvolvED DSI (appended): the filter model and its two trims
     {"key": "filter_model", "name": "Filter Model", "options": ["Curtis", "Classic"], "default": 0},
-    {"key": "env_depth", "name": "Env Depth", "min": 40, "max": 170, "default": 99, "display": "int"},
+    {"key": "env_depth", "name": "Env Depth", "min": 40, "max": 170, "default": 100, "display": "int"},
     {"key": "filter_drive", "name": "Filter Drive", "min": 0, "max": 100, "default": 50, "display": "int"},
     {"key": "filter_tune", "name": "Filter Tune", "min": 0, "max": 48, "default": 24, "display": "int", "dynamic_display": True}]
 

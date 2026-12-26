@@ -49,7 +49,7 @@ typedef struct {
 /* CLASSIC is Morpho-PE's filter, for comparison. CURTIS is this fork's; its numbers are provisional until fitted to recordings
  * of the instrument (docs/CALIBRATION.md says which are measured, reasoned or guessed). */
 static const filt_cal_t CAL_CLASSIC = {164, 4.5f, 12, 0.35f, 0.1f, 3.0f, 1.0f, 0, 0, 0, 0, 1, 0, 0};
-static const filt_cal_t CAL_CURTIS = {99, 5.05f, 5.05f, 1, 1, 1.42f, 1, 0, 0.18f, 0.015f, 0, 1, 1, 5.06f};
+static const filt_cal_t CAL_CURTIS = {178.6f, 5.05f, 5.05f, 1, 1, 1.45f, 1, 0, 0.18f, 0.015f, 0, 1, 1, 5.06f};
 
 /* ---- four-lane half-band decimator (coefficients from mpc_analog.h) ---- */
 typedef struct { v4f z[128]; int p; } vhb_t;
@@ -154,6 +154,15 @@ static inline v4f vchip(vlpf_t *f, v4f G0, v4f k, int ns, float lim, float ilim,
         x = yy;
     }
     return x;
+}
+
+/* What follows the filter: the VCA is clean, and a hot voice meets the full scale of the converter that takes it back into the DSP (the
+ * panel's clip light). 1.075 filter units, where one oscillator is 0.5 either way; the last fifth is rounded off to keep aliasing down. */
+static inline v4f vadc(v4f x) {
+    const float on = 0.875f, h = 0.2f;
+    v4f a = vabs(x), d = vclamp(a - on, 0, 2 * h);
+    v4f y = vsel(a > V4(on), on + d - d * d * (1 / (4 * h)), a);
+    return vsel(x < V4(0), -y, y);
 }
 
 /* the state of four voices' analog sections */

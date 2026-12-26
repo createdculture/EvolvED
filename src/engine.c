@@ -57,9 +57,9 @@ static const float DIV_SWING[13] = {0, 0, 0, 1.0f / 6, 1.0f / 3, 0, 0, 1.0f / 6,
  * and VCA envelope amount 326 (78.5), delay feedback 2 and resonance 256 (100), pan about 4.7 positions. Distortion adds the accumulator / 8 to the firmware's gain x 16 (25 600 units). Filter frequency (20, 64, 65) is an estimate: the cutoff CV is computed as 256 units a semitone and the accumulator enters at 0.563, which gives 56, but the calibration tables the voice CPU fills in were not available to check it. Split and the sequencer destinations are not traced yet
  * and keep the destination's full range. */
 static const float DR[69] = {0, 50, 50, 50, 50, 50, 78.5, 78.5, 78.5, 78.5, 78.5, 78.5, 78.5, 155, 155, 155, 78.5, 78.5, 78.5, 78.5,
-    56, 100, 100, 50, 78.5, 4.7, 50, 100, 50, 50, 50, 50, 78.5, 78.5, 78.5, 78.5, 78.5, 100, 100, 100,
+    100.5f, 178.6f, 100, 50, 78.5, 4.7, 50, 100, 50, 50, 50, 50, 78.5, 78.5, 78.5, 78.5, 78.5, 100, 100, 100,
     100, 100, 100, 100, 100, 100, 100, 100, 99, 78.5, 99, 99, 50, 50, 50, 50, 50, 50, 50, 50,
-    50, 50, 50, 50, 56, 56, 100, 100, 25600};
+    50, 50, 50, 50, 178.6f, 178.6f, 100, 100, 25600};
 
 enum { ST_IDLE, ST_DELAY, ST_ATT, ST_DEC, ST_SUS, ST_REL };
 typedef struct { int st; float lvl, x, t; } env_t;
@@ -148,6 +148,24 @@ static float amt_lfo(float a) {
 static float amt_s99(float a) {
     float m = fabsf(a), v = m <= 72 ? m * 256 : fminf(18432 + (m - 72) * 512, 32767);
     return (a < 0 ? -v : v) * (1.0f / 25600);
+}
+
+/* A 0..100 setting through the same two-slope table (envelope sustains, resonance, velocity amounts): 72 is 0.5625, 100 is 1. Read off the
+ * control voltages of the instrument's own firmware (docs/CALIBRATION.md). */
+static float two_slope(float a) { return (a <= 72 ? fmaxf(a, 0) : 72 + (fminf(a, 100) - 72) * 2) * (1.0f / 128); }
+
+/* The voice chip's oscillator balance: the level knob moves a control voltage in a straight line, and the chip answers with this S-curve
+ * (half level at 58.7, full from about 80, all but off below 30). */
+static float osc_level(float a) { return 1 / (1 + expf(-0.1985f * (a - 58.7f))); }
+
+/* The voice chip's VCA against its control voltage (x = 1: 5 V): nothing below 0.3 V, straight, full from about 4.5 V. */
+static float vca_law(float x) {
+    float t = (5 * x - 0.30f) * (1 / 4.2f);
+    if (t <= -0.013f) return 0;
+    if (t < 0.013f) return (t + 0.013f) * (t + 0.013f) * (1 / 0.052f);
+    if (t < 0.7f) return t;
+    float t2 = t * t, t4 = t2 * t2, t8 = t4 * t4;
+    return t / sqrtf(sqrtf(sqrtf(sqrtf(1 + t8 * t8))));
 }
 
 static void init_tables(void) {
@@ -393,6 +411,7 @@ static void select_program(pe_t *s, int p) {
     s->browse_page = s->cur_prog / PROG_SLOTS;
     memcpy(s->patch, s->bankdata[s->cur_prog], NPATCH);
     snprintf(s->name, sizeof s->name, "%s", s->banknames[s->cur_prog]);
+    s->sm_init = 0;      /* a new program starts at its own settings, without the knobs' glide */
     s->display_rev++;
 }
 
@@ -441,10 +460,10 @@ static float lfo_tick(lfo_t *l, float hz, int shape, uint32_t *rng) {
     float p = l->ph;
     switch (shape) {
     case 0: l->out = p < 0.5f ? 4 * p - 1 : 3 - 4 * p; break;
-    case 1: l->out = 1 - 2 * p; break;
-    case 2: l->out = 2 * p - 1; break;
-    case 3: l->out = p < 0.5f ? 1 : -1; break;
-    default: l->out = l->hold;
+    case 1: l->out = 1 - p; break;       /* only the triangle swings both ways: the others run from 0 up */
+    case 2: l->out = p; break;
+    case 3: l->out = p < 0.5f ? 1 : 0; break;
+    default: l->out = 0.5f + 0.5f * l->hold;
     }
     return l->out;
 }
@@ -643,10 +662,10 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
         float a = P(s, ep[e][0]) - dp[52 + e] - dp[55];
         float dd = P(s, ep[e][1]) - dp[56 + e] - dp[59];
         float r = P(s, ep[e][3]) - dp[60 + e] - dp[63];
-        env_tick(&v->env[e], a, dd, P(s, ep[e][2]) / 100.0f, r, lin, pe_env_delay_seconds(P(s, P_ENV3_DELAY)));
+        env_tick(&v->env[e], a, dd, two_slope((float)P(s, ep[e][2])), r, lin, pe_env_delay_seconds(P(s, P_ENV3_DELAY)));
     }
-    float velf = 1 - P(s, P_LPF_VEL) / 100.0f * (1 - vel), vela = 1 - P(s, P_VCA_VEL) / 100.0f * (1 - vel), vel3 = 1 - P(s, P_ENV3_VEL) / 100.0f * (1 - vel);
-    float fenv = v->env[0].lvl * velf, aenv = v->env[1].lvl * vela, env3 = v->env[2].lvl * vel3;
+    /* velocity adds to an envelope's amount (it does not scale it down): full velocity at 100 adds a whole table's worth */
+    float fenv = v->env[0].lvl, aenv = v->env[1].lvl, env3 = v->env[2].lvl;
 
     /* LFOs */
     static const int lp[4][4] = {{P_LFO1_FREQ, P_LFO1_SHAPE, P_LFO1_AMT, P_LFO1_DEST}, {P_LFO2_FREQ, P_LFO2_SHAPE, P_LFO2_AMT, P_LFO2_DEST},
@@ -669,7 +688,7 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
     for (int l = 0; l < 4; l++) sr[5 + l] = lfo_raw[l];
     sr[9] = fenv; sr[10] = aenv; sr[11] = env3; sr[12] = 0; sr[13] = 0;
     sr[14] = s->bend; sr[15] = s->wheel; sr[16] = s->press; sr[17] = s->breath; sr[18] = s->foot;
-    sr[19] = vel; sr[20] = v->note / 127.0f; sr[21] = s->expr; sr[22] = rnd(&v->rng); sr[23] = v->o3; sr[24] = v->o4;
+    sr[19] = vel; sr[20] = (v->note + P(s, P_KEY_XPOSE) - 37) / 127.0f; sr[21] = s->expr; sr[22] = rnd(&v->rng); sr[23] = v->o3; sr[24] = v->o4;
 
     /* routes with an amount (-99..+99) */
     static const int route[][2] = {{P_MOD1_SRC, 0}, {P_MOD2_SRC, 0}, {P_MOD3_SRC, 0}, {P_MOD4_SRC, 0}};
@@ -680,9 +699,7 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
         int src = P(s, mods[m][0]), dst = P(s, mods[m][2]);
         if (!src || !dst || dst > 68) continue;
         float amt = amt_s99(s99(s, mods[m][1])), x = sr[src];
-        int pitchlike = (dst >= 1 && dst <= 5) || dst == 20 || dst == 26 || dst == 64 || dst == 65;
-        if (src == 20 && pitchlike) d[dst] += (v->note - 60) * amt;   /* key number tracks in semitones */
-        else d[dst] += x * amt * DR[dst];
+        d[dst] += x * amt * DR[dst];
     }
     static const int fixed[7][3] = {{12, P_PEAK_AMT, P_PEAK_DEST}, {13, P_ENVF_AMT, P_ENVF_DEST}, {19, P_VEL_AMT, P_VEL_DEST},
         {15, P_WHEEL_AMT, P_WHEEL_DEST}, {16, P_PRESS_AMT, P_PRESS_DEST}, {17, P_BREATH_AMT, P_BREATH_DEST}, {18, P_FOOT_AMT, P_FOOT_DEST}};
@@ -690,7 +707,7 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
         int dst = P(s, fixed[m][2]);
         if (dst > 0 && dst < 69) d[dst] += sr[fixed[m][0]] * amt_s99(s99(s, fixed[m][1])) * DR[dst];
     }
-    { int dst = P(s, P_ENV3_DEST); if (dst > 0 && dst < 69) d[dst] += env3 * amt_s99(clampf(s99(s, P_ENV3_AMT) + dp[50] + dp[51], -99, 99)) * DR[dst]; }
+    { int dst = P(s, P_ENV3_DEST); if (dst > 0 && dst < 69) d[dst] += env3 * (amt_s99(clampf(s99(s, P_ENV3_AMT) + dp[50] + dp[51], -99, 99)) + 1.28f * two_slope((float)P(s, P_ENV3_VEL)) * vel) * DR[dst]; }
     if (has_seq)
         for (int k = 0; k < 4; k++) {
             int dst = P(s, P_SEQ1_DEST + k);
@@ -719,7 +736,10 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
         float semis = P(s, of[o][0]) + (P(s, of[o][1]) - 50) / 100.0f + key + s->bend * P(s, P_BEND_RANGE) + d[1 + o] + d[5] + v->slop[o] + spread;
         v->inc[o] = fminf(pe_note_hz(semis) / FS, 0.49f);
     }
-    for (int o = 0; o < 4; o++) v->lvl[o] = clampf(P(s, P_OSC1_LEVEL + 4 * o) + d[6 + o] + d[10], 0, 100) / 100.0f;
+    for (int o = 0; o < 4; o++) {
+        float a = clampf(P(s, P_OSC1_LEVEL + 4 * o) + d[6 + o] + d[10], 0, 100);
+        v->lvl[o] = o < 2 ? osc_level(a) : a / 100.0f;
+    }
     for (int c = 0; c < 2; c++) {
         int sh = P(s, c ? P_OSC2_SHAPE : P_OSC1_SHAPE);
         v->shape[c] = sh < 3 ? sh : 3;
@@ -738,15 +758,26 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
 
     const filt_cal_t *K = &s->cal;
     /* lowpass: base + envelope + key tracking (72 = one semitone per note) + split + controllers */
-    float envamt = clampf(s99(s, P_LPF_ENV) + dp[48] + dp[51], -99, 99);
-    float cut = K->cut_ofs + s->sm_cut * K->cut_scale + fenv * envamt / 99.0f * K->env_range + v->key[0] * P(s, P_LPF_KEY) / 72.0f + d[20] + s->bright * 40;
-    float split = clampf(P(s, P_LPF_SPLIT) + d[21], 0, 100) * 0.25f;
+    float ea = s99(s, P_LPF_ENV), key = v->key[0] * P(s, P_LPF_KEY) / 72.0f, cut, split = P(s, P_LPF_SPLIT) * 1.786f + d[21];
+    if (K->chip) {
+        float a = clampf(amt_s99(ea) + (dp[48] + dp[51]) * 0.01f + 1.28f * two_slope((float)P(s, P_LPF_VEL)) * vel, -1.28f, 1.28f);
+        cut = s->sm_cut + fenv * a * K->env_range + key + d[20] + s->bright * 40;
+    } else cut = s->sm_cut + fenv * clampf(ea + dp[48] + dp[51], -99, 99) / 99.0f * K->env_range + key + d[20] + s->bright * 40;
     for (int c = 0; c < 2; c++) {
         v->cut_prev[c] = v->cut[c];
-        v->cut[c] = clampf(cut + (c ? -split : split) + d[64 + c] + MIS[vi & 7][c] * K->mis_cut, -40, 200);
-        float r = clampf(s->sm_res + d[22] + d[66 + c], 0, 100) / 100.0f;
-        r *= 1 + MIS[vi & 7][2 + c] * K->mis_res;
-        v->res[c] = r * (P(s, P_POLES) ? K->k4 : K->k2);
+        float x = cut + (c ? -split : split) + d[64 + c];
+        if (K->chip) {
+            /* the sum is a note, 12 above the MIDI number the filter is calibrated to oscillate at; the scale narrows a little past the top
+             * calibration point, and the control voltage ends at both ends */
+            x -= 12;
+            if (x > 100) x = 100 + (x - 100) * 0.944f;
+            x = clampf(x, -26, 137) - 12;       /* this engine counts from C0 */
+        }
+        v->cut[c] = clampf(x + K->cut_ofs + MIS[vi & 7][c] * K->mis_cut, -40, 200);
+        if (K->chip) {
+            float volts = clampf(5 * two_slope(s->sm_res) + (d[22] + d[66 + c]) * (5.0f / 128), 0, 5);
+            v->res[c] = fmaxf(volts - 0.2f, 0) * (4 / 3.8f) * (1 + MIS[vi & 7][2 + c] * K->mis_res);     /* oscillates from 4 V (knob 87) */
+        } else v->res[c] = clampf(s->sm_res + d[22] + d[66 + c], 0, 100) / 100.0f * (P(s, P_POLES) ? K->k4 : K->k2);
         /* the knob is calibrated where the filter self-oscillates, which is below the pole frequency */
         if (K->chip) {
             float up = K->pull;
@@ -763,9 +794,9 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
     }
 
     /* VCA: base level plus envelope (full base level makes the envelope irrelevant) */
-    float vamt = clampf(P(s, P_VCA_ENV) + dp[49] + dp[51], 0, 100) / 100.0f;
+    float vamt = P(s, P_VCA_ENV) / 100.0f + (dp[49] + dp[51]) / 100.0f + two_slope((float)P(s, P_VCA_VEL)) * vel;
     v->vca_prev = v->vca;
-    v->vca = clampf(P(s, P_VCA_LEVEL) / 100.0f + aenv * vamt + d[24] / 100.0f, 0, 1);
+    v->vca = vca_law(clampf(P(s, P_VCA_LEVEL) / 100.0f + aenv * vamt + d[24] / 100.0f, 0, 1));
 
     /* output pan: where the left channel sits (0 = hard left); the right channel mirrors it */
     /* the DSP's own gain pairs (table 0x2002, docs/FIRMWARE.md section 11); modulation moves the first gain up and the other down */
@@ -774,7 +805,9 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
     v->panl[0] = pa; v->panl[1] = 1 - pa; v->panr[0] = 1 - pa; v->panr[1] = pa;
 
     /* tuned feedback, highpass, distortion, delay */
-    v->fblen = clampf(FS / pe_note_hz(24 + clampf(P(s, P_FB_FREQ) + d[26], 0, 48)), 2, FBLEN - 2);
+    /* the instrument's loop also passes its converters: measured against the firmware's, what our own path lacks of that, in samples */
+    const int fos = s->os == 4 && s->nv > 4 ? 2 : s->os;
+    v->fblen = clampf((fos == 4 ? 16.0f : fos == 2 ? 18.6f : 30.4f) + FS / pe_note_hz(24 + clampf(P(s, P_FB_FREQ) + d[26], 0, 48)), 2, FBLEN - 2);
     v->fblvl = clampf(s->sm_fb + d[27], 0, 100) / 100.0f;
     int hpf = P(s, P_HPF);
     v->hpv = (hpf > 0 && hpf < 100) ? clampi(hpf + (int)d[23], 1, 99) : 0;
@@ -888,7 +921,7 @@ static inline void voice_dsp(pe_t *s, voice_t *v, float a, float b, float vol, f
  * (curtis.h); the digital oscillators and the DSP effects run per voice around it. */
 static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, int n) {
     const filt_cal_t *K = &s->cal;
-    const float am = s->sm_am * 0.48f;         /* audio mod: semitones of cutoff per unit of oscillator */
+    const float am = 12 * fmaxf(s->sm_am * 0.0391f - 0.234f, 0) * (1 / 4.5f);     /* audio mod: semitones of cutoff per unit of oscillator */
     const int OS = (s->os == 4 && s->nv > 4) ? 2 : s->os, tab = OS == 4 ? 2 : OS == 2 ? 1 : 0;
     const int four = P(s, P_POLES), ns = four ? 4 : 2, chip = K->chip, grunge = P(s, P_GRUNGE), sync = P(s, P_SYNC);
     const float vol = s->sm_vol / 100.0f, iOS = 1.0f / OS, step = 1.0f / (n * OS);
@@ -897,6 +930,7 @@ static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, 
     if (g->mode != chip * 2 + four) { g->mode = chip * 2 + four; memset(g->f, 0, sizeof g->f); }   /* the states mean different things */
     v4f inc[2], idt[2], duty[2], lvl[2], res[2], nzl, vca0, dvca, c0[2], dc[2], G[2], dG[2], ratio;
     v4i pon[2];
+    const float nzg = OS == 1 ? 0.59f : OS == 2 ? 0.835f : 1.18f;       /* the same noise in the audio band at any oversampling */
     for (int l = 0; l < 4; l++) {
         const voice_t *v = vs[l];
         for (int c = 0; c < 2; c++) {
@@ -909,7 +943,7 @@ static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, 
             G[c][l] = ga; dG[c][l] = (gb - ga) * step;
         }
         if (v) { sh0 = v->shape[0]; sh1 = v->shape[1]; }
-        nzl[l] = v ? v->noise * 0.5f : 0;
+        nzl[l] = v ? v->noise * nzg : 0;
         vca0[l] = v ? v->vca_prev : 0; dvca[l] = v ? (v->vca - v->vca_prev) * step : 0;
         ratio[l] = inc[0][l] * idt[1][l];
     }
@@ -927,13 +961,13 @@ static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, 
             v->ph[3] -= floorf(v->ph[3]);
             v->o3 = r3; v->o4 = r4;
             float o3 = r3 * v->lvl[2] + v->rm43 * r3 * r4, o4 = r4 * v->lvl[3] + v->rm34 * r3 * r4;
-            float bnow[2] = {o3 * 0.5f, o4 * 0.5f}, fbg = v->fblvl * 1.02f;
+            float bnow[2] = {o3, o4}, fbg = v->fblvl * (2 / 1.075f);     /* converter in to converter out is unity at 50, their full scales being 1.075 and 0.663 */
             for (int c = 0; c < 2; c++) {
                 bnow[c] += v->fbo[c] * fbg + v->dfb * v->fb2;
-                /* the DSP saturates this sum at full scale (0.5 here); with grunge on it wraps round instead */
-                float x = bnow[c] * 2;
+                /* the DSP saturates this sum at full scale; with grunge on it wraps round instead */
+                float x = bnow[c];
                 x = grunge ? x - 2 * floorf((x + 1) * 0.5f) : clampf(x, -1, 1);
-                bn[c][l] = x * 0.5f;
+                bn[c][l] = x * 0.663f;       /* the converter's full scale at the filter, an analog oscillator's being 0.5 */
             }
         }
         v4f dbn[2] = {(bn[0] - g->bpre[0]) * iOS, (bn[1] - g->bpre[1]) * iOS}, y[2][4];
@@ -961,7 +995,7 @@ static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, 
             g->ph[1] = p1; g->ph[0] = p0;
             g->rng = g->rng * 1664525u + 1013904223u;
             v4f nz = __builtin_convertvector((v4i)g->rng, v4f) * (1.0f / 2147483648.0f) * nzl;
-            v4f vg = (vca0 + dvca * nstep) * 0.8f;
+            v4f vg = vca0 + dvca * nstep;
             const v4f osc[2] = {o1, o2};
             for (int c = 0; c < 2; c++) {
                 g->bpre[c] += dbn[c];
@@ -973,7 +1007,7 @@ static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, 
                 v4f f = chip ? vchip(&g->f[c], Gc, res[c], ns, lim, ilim, in)
                                 : ns == 4 ? vlpf(&g->f[c], Gc, res[c], 4, comp, lim, ilim, K->stage, K->bias, in)
                                 : vlpf(&g->f[c], Gc, res[c], 2, comp, lim, ilim, K->stage, K->bias, in);
-                y[c][k] = vtanh(f * vg) * 1.25f;     /* the VCA saturates softly at large levels */
+                y[c][k] = chip ? vadc(f * vg) : vtanh(f * vg * 0.8f) * 1.25f;
             }
         }
         g->bpre[0] = bn[0]; g->bpre[1] = bn[1];
@@ -996,7 +1030,7 @@ static void cal_update(pe_t *s) {
     s->cal = s->fmodel ? CAL_CLASSIC : CAL_CURTIS;
     if (s->fmodel) return;
     s->cal.cut_ofs = (float)(s->ftune - 24);
-    s->cal.env_range = (float)s->env_depth;
+    s->cal.env_range = 1.786f * s->env_depth;     /* Env Depth is a percentage: 100 is the instrument's */
     s->cal.in_lim = CAL_CURTIS.in_lim * powf(4.0f, (50 - s->fdrive) / 50.0f);    /* 0: four times cleaner, 100: four times dirtier */
 }
 
@@ -1011,7 +1045,7 @@ static void *pe_create(const char *dir) {
     s->clock_src = 1;
     s->os = PE_DEFAULT_OS;
     s->trim = 18;
-    s->env_depth = 99; s->fdrive = 50; s->ftune = 24;
+    s->env_depth = 100; s->fdrive = 50; s->ftune = 24;
     cal_update(s);
     for (int q = 0; q < (MAXV + 3) / 4; q++) for (int l = 0; l < 4; l++) {
         s->grp[q].rng[l] = 0x2468ACE1u + 7919u * (uint32_t)(q * 4 + l);
@@ -1156,7 +1190,11 @@ static void render_float(pe_t *s, float *out, int frames) {
             const float ks = 0.03f;      /* ~5 ms at 8-sample blocks */
             float tc = (float)P(s, P_LPF_FREQ), tr = (float)P(s, P_LPF_RES), td = (float)P(s, P_DIST), tv = (float)P(s, P_VOLUME);
             if (!s->sm_init) { s->sm_cut = tc; s->sm_res = tr; s->sm_dist = td; s->sm_vol = tv; s->sm_am = (float)P(s, P_LPF_AUDIOMOD); s->sm_fb = (float)P(s, P_FB_LEVEL); s->sm_init = 1; }
-            s->sm_cut += (tc - s->sm_cut) * ks; s->sm_res += (tr - s->sm_res) * ks;
+            {   /* the firmware walks the cutoff to a new setting: about 330 semitones a second, the last few at 82 */
+                float dc = tc - s->sm_cut, st = (fabsf(dc) > 7 ? 330 : 82) * DT;
+                s->sm_cut += dc > st ? st : dc < -st ? -st : dc;
+            }
+            s->sm_res += (tr - s->sm_res) * ks;
             s->sm_dist += (td - s->sm_dist) * ks; s->sm_vol += (tv - s->sm_vol) * ks;
             s->sm_am += ((float)P(s, P_LPF_AUDIOMOD) - s->sm_am) * ks; s->sm_fb += ((float)P(s, P_FB_LEVEL) - s->sm_fb) * ks;
         }
@@ -1267,6 +1305,7 @@ static void pe_set_param(void *h, const char *k, const char *val) {
         const char *nm = hx + 2 * NPATCH;
         if (*nm == ' ') nm++;
         snprintf(s->name, sizeof s->name, "%.*s", (int)strcspn(nm, "\n"), nm);
+        s->sm_init = 0;
         int q[9];
         const char *ex = strstr(nm, "\n@ ");
         if (ex && sscanf(ex, "\n@ %d %d %d %d %d %d %d %d %d", q, q + 1, q + 2, q + 3, q + 4, q + 5, q + 6, q + 7, q + 8) == 9) {
@@ -1382,6 +1421,8 @@ static int pe_get_param(void *h, const char *k, char *b, int n) {
     if (!strcmp(k, "quality")) return snprintf(b, (size_t)n, "%d", s->os == 4 ? 2 : s->os == 2 ? 1 : 0) + 1;
     if (!strcmp(k, "status")) {
         int nw = 0;
+        if (P(s, P_KEY_XPOSE) == 0 && !(s->seq_run == 1 || (s->seq_run == 2 && s->transport)))
+            return snprintf(b, (size_t)n, "Keys off: turn on Seq Run") + 1;     /* the keyboard is off in it */
         for (int w = 0; w < PE_NWAVES; w++) nw += s->wave_from_file[w];
         return (nw ? snprintf(b, (size_t)n, "%d banks, %d waves loaded", s->nbanks, nw)
                    : snprintf(b, (size_t)n, "%d banks, open waves", s->nbanks)) + 1;
