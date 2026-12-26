@@ -22,3 +22,9 @@ int waves_from_vs_rom(const uint8_t *a, size_t na, const uint8_t *b, size_t nb, 
  * points; without cues the file must be whole multiples of 128 samples. Each cycle is resampled to 128 points and
  * normalised to a peak of 1. Returns the number of cycles written (at most max). */
 int waves_from_wav(const uint8_t *buf, size_t len, float (*out)[PE_WLEN], int max);
+/* One wave of any length (32 to 16384 samples) as a whole file, band-limited to 128 points at a peak of 1. A hand-cut file (length not a
+ * power of two) may end in a flat stretch after its cycle; that is dropped. Returns 1, or 0 for a file with several cue-marked cycles
+ * or of another size. */
+int waves_from_single(const uint8_t *buf, size_t len, float out[PE_WLEN]);
+/* A short word for a wave, from its spectrum: Sine, Triangle, Square, Saw, Silent, Hollow, or Soft / Warm / Bright / Buzzy. */
+const char *waves_tag(const float w[PE_WLEN]);

@@ -156,7 +156,7 @@ int main(void) {
     E->get_param(h2, "patch_name", b, sizeof b);
     CHECK(!strcmp(b, "Hollow Pad"), "state restores the name (%s)", b);
     E->get_param(h2, "osc3_shape_display", b, sizeof b);
-    CHECK(!strcmp(b, "13"), "wave display is 1-based (%s)", b);
+    CHECK(!strncmp(b, "13 ", 3), "wave display is 1-based (%s)", b);
     E->get_param(h2, "dly1_time_display", b, sizeof b);
     CHECK(strstr(b, "ms") != NULL, "delay time shows ms (%s)", b);
     E->get_param(h2, "lfo1_freq_display", b, sizeof b);
@@ -239,6 +239,19 @@ int main(void) {
               "VS ROM check refuses one chip twice and a wrong size");
     }
 
+    {   /* one wave per WAV: a long cycle is band-limited to 128 points and tagged; a flat tail of a hand-cut file is dropped */
+        static uint8_t w[44 + 2 * 3000];
+        for (int t = 0; t < 2; t++) {
+            int n = t ? 1000 : 2048, cyc = t ? 700 : 2048;
+            memset(w, 0, sizeof w);
+            memcpy(w, "RIFF", 4); memcpy(w + 8, "WAVEfmt ", 8); w[16] = 16; w[20] = 1; w[22] = 1; w[34] = 16; memcpy(w + 36, "data", 4);
+            w[40] = (uint8_t)(2 * n); w[41] = (uint8_t)((2 * n) >> 8);
+            for (int i = 0; i < n; i++) { int v = i < cyc ? (int)(20000 * sin(6.283185307 * i / cyc)) : 0; w[44 + 2 * i] = (uint8_t)v; w[45 + 2 * i] = (uint8_t)(v >> 8); }
+            float o[PE_WLEN];
+            int ok = waves_from_single(w, (size_t)(44 + 2 * n), o);
+            CHECK(ok && !strcmp(waves_tag(o), "Sine") && fabsf(o[32] - 1) < 0.01f, "single-cycle WAV %d (%s)", n, ok ? waves_tag(o) : "-");
+        }
+    }
     /* a folder of .syx files: two banks of programs and a waveshape become banks and a user wave */
     {
         char dir[] = "/tmp/pe_test_XXXXXX";

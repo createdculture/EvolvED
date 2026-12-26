@@ -112,6 +112,7 @@ typedef struct {
     vgroup_t grp[(MAXV + 3) / 4];
     int trim;                      /* output trim: 0..30 = -12..+18 dB */
     int rom_waves;                 /* the 95 ROM waves came from the user's VS ROM images */
+    char wave_name[PE_NWAVES][13]; /* what the wave dial shows after the number */
     uint8_t wave_from_file[PE_NWAVES];   /* slots a file replaced (the status counts each slot once) */
     bankref_t banks[MAXBANKS];
     int nbanks, cur_bank, cur_prog, browse_bank, browse_page, browse_valid;
@@ -285,6 +286,27 @@ static void scan_dir(pe_t *s, const char *dir) {
             else free(buf);
             buf = NULL;
         }
+        float one[PE_WLEN];
+        if (buf && !strcasecmp(names[i] + nl - 4, ".wav") && waves_from_single(buf, len, one)) {
+            /* one wave per file: "097-Name.wav" goes to slot 97, a file without a number to the next free user slot (97-128) */
+            char *q = names[i];
+            int slot = 0;
+            while (*q >= '0' && *q <= '9' && slot < 1000) slot = slot * 10 + (*q++ - '0');
+            const int sep = *q == '-' || *q == '_' || *q == ' ' || *q == '.';
+            if (q == names[i] || !sep || slot < 1 || slot > PE_NWAVES) {
+                q = names[i];
+                for (slot = 97; slot <= PE_NWAVES && s->wave_from_file[slot - 1]; slot++) ;
+            }
+            while (*q == '-' || *q == '_' || *q == ' ') q++;
+            if (slot <= PE_NWAVES && !(slot <= 95 && s->rom_waves)) {
+                memcpy(s->waves[slot - 1], one, sizeof one);
+                s->wave_from_file[slot - 1] = 1;
+                int l = (int)(names[i] + nl - 4 - q);
+                snprintf(s->wave_name[slot - 1], sizeof s->wave_name[0], "%.*s", l > 0 ? l : 0, q);
+            }
+            free(buf);
+            buf = NULL;
+        }
         if (buf && !strcasecmp(names[i] + nl - 4, ".wav") && s->rom_waves) { free(buf); buf = NULL; }   /* the ROM's own waves win */
         if (buf && !strcasecmp(names[i] + nl - 4, ".wav")) {
             /* single-cycle waves of a Prophet VS recording (the Morphagene collection, 104 cycles): cycles 0-86 are the 95 ROM waves in
@@ -340,6 +362,7 @@ static void scan_dir(pe_t *s, const char *dir) {
                 memcpy(s->waves[0], vw, sizeof(float) * 95 * PE_WLEN);
                 s->rom_waves = 1;
                 memset(s->wave_from_file, 1, 95);
+                memset(s->wave_name, 0, sizeof s->wave_name[0] * 95);
             }
     free(vw);
     for (int a = 0; a < nrom; a++) free(rom[a]);
@@ -1087,6 +1110,9 @@ static void *pe_create(const char *dir) {
             scan_dir(s, sub);
         }
     }
+    /* the instrument leaves the factory with waves 1-32 again in the user slots 97-128 (some factory programs use them there) */
+    for (int w = 96; w < PE_NWAVES; w++) if (!s->wave_from_file[w]) memcpy(s->waves[w], s->waves[w - 96], sizeof s->waves[w]);
+    for (int w = 0; w < PE_NWAVES; w++) if (!s->wave_name[w][0]) snprintf(s->wave_name[w], sizeof s->wave_name[0], "%s", waves_tag(s->waves[w]));
     load_bank(s, 0);
     select_program(s, 0);
     return s;
@@ -1255,7 +1281,7 @@ static int format_value(const pe_t *s, int i, char *b, int n) {
     else if (!strcmp(f, "fbnote")) note_name(v + 24, b, n);
     else if (!strcmp(f, "cents")) snprintf(b, (size_t)n, "%+d", v - 50);
     else if (!strcmp(f, "ashape")) snprintf(b, (size_t)n, "%s", v == 0 ? "Sawtooth" : v == 1 ? "Triangle" : v == 2 ? "Saw-Tri" : "");
-    else if (!strcmp(f, "wave")) snprintf(b, (size_t)n, "%d", v + 1);
+    else if (!strcmp(f, "wave")) snprintf(b, (size_t)n, "%d %s", v + 1, s->wave_name[clampi(v, 0, PE_NWAVES - 1)]);
     else if (!strcmp(f, "s99")) snprintf(b, (size_t)n, "%+d", v - 99);
     else if (!strcmp(f, "lfof")) {
         if (v > 150) snprintf(b, (size_t)n, "%s", SYNC_NAMES[v - 151]);

@@ -129,11 +129,12 @@ static float wav_sample(const uint8_t *data, int fmt, int bits, int ch, uint32_t
     return (float)(int32_t)rd32(p) / 2147483648.0f;
 }
 
-int waves_from_wav(const uint8_t *buf, size_t len, float (*out)[PE_WLEN], int max) {
+typedef struct { const uint8_t *data; int fmt, ch, bits; uint32_t frames, ncue, cue[257]; } wavinfo_t;
+static int wav_parse(const uint8_t *buf, size_t len, wavinfo_t *wi) {
     if (len < 12 || memcmp(buf, "RIFF", 4) || memcmp(buf + 8, "WAVE", 4)) return 0;
     int fmt = 0, ch = 0, bits = 0;
     const uint8_t *data = NULL;
-    uint32_t dlen = 0, ncue = 0, cue[257];
+    uint32_t dlen = 0, ncue = 0, *cue = wi->cue;
     for (size_t i = 12; i + 8 <= len;) {
         uint32_t sz = rd32(buf + i + 4);
         const uint8_t *c = buf + i + 8;
@@ -147,7 +148,17 @@ int waves_from_wav(const uint8_t *buf, size_t len, float (*out)[PE_WLEN], int ma
         i += 8 + sz + (sz & 1);
     }
     if (!data || ch < 1 || !((fmt == 1 && (bits == 16 || bits == 24 || bits == 32)) || (fmt == 3 && bits == 32))) return 0;
-    uint32_t frames = dlen / (uint32_t)(ch * bits / 8);
+    wi->data = data; wi->fmt = fmt; wi->ch = ch; wi->bits = bits; wi->ncue = ncue;
+    wi->frames = dlen / (uint32_t)(ch * bits / 8);
+    return 1;
+}
+
+int waves_from_wav(const uint8_t *buf, size_t len, float (*out)[PE_WLEN], int max) {
+    wavinfo_t wi;
+    if (!wav_parse(buf, len, &wi)) return 0;
+    const uint8_t *data = wi.data;
+    const int fmt = wi.fmt, ch = wi.ch, bits = wi.bits;
+    uint32_t frames = wi.frames, ncue = wi.ncue, *cue = wi.cue;
     uint32_t edges[258];
     int ne = 0;
     if (ncue) {
@@ -178,4 +189,53 @@ int waves_from_wav(const uint8_t *buf, size_t len, float (*out)[PE_WLEN], int ma
         n++;
     }
     return n;
+}
+
+int waves_from_single(const uint8_t *buf, size_t len, float out[PE_WLEN]) {
+    wavinfo_t wi;
+    if (!wav_parse(buf, len, &wi) || wi.ncue > 4 || wi.frames < 32 || wi.frames > 16384) return 0;
+    uint32_t n = wi.frames;
+    float *x = malloc(sizeof(float) * n), m = 0;
+    if (!x) return 0;
+    for (uint32_t i = 0; i < n; i++) { x[i] = wav_sample(wi.data, wi.fmt, wi.bits, wi.ch, i); if (!isfinite(x[i])) x[i] = 0; }
+    if (n & (n - 1)) {
+        uint32_t e = n;
+        while (e > 1 && fabsf(x[e - 2] - x[n - 1]) < 0.004f) e--;
+        if (n - e > n / 20 && e > n / 4) n = e;
+    }
+    /* harmonics 1..63 by a plain Fourier sum, then the cycle back from them: no aliasing from long files */
+    for (int k = 0; k < PE_WLEN; k++) out[k] = 0;
+    for (int h = 1; h < PE_WLEN / 2 && (uint32_t)h < (n + 1) / 2; h++) {
+        double a = 0, b = 0, c = cos(6.283185307179586 * h / n), s = sin(6.283185307179586 * h / n), cr = 1, ci = 0;
+        for (uint32_t i = 0; i < n; i++) { double t = cr * c - ci * s; a += x[i] * cr; b += x[i] * ci; ci = cr * s + ci * c; cr = t; }
+        for (int k = 0; k < PE_WLEN; k++) { float p = 6.2831853f * (float)((h * k) % PE_WLEN) / PE_WLEN; out[k] += (float)(2 / (double)n) * ((float)a * cosf(p) + (float)b * sinf(p)); }
+    }
+    free(x);
+    for (int k = 0; k < PE_WLEN; k++) m = fmaxf(m, fabsf(out[k]));
+    if (m < 1e-5f) return 0;
+    for (int k = 0; k < PE_WLEN; k++) out[k] /= m;
+    return 1;
+}
+
+const char *waves_tag(const float w[PE_WLEN]) {
+    float e[64], tot = 0, even = 0, bright = 0, saw = 0, sq = 0, tri = 0, ns = 0, nq = 0, nt = 0;
+    for (int h = 1; h < 64; h++) {
+        float a = 0, b = 0;
+        for (int k = 0; k < PE_WLEN; k++) { float p = 6.2831853f * (float)((h * k) % PE_WLEN) / PE_WLEN; a += w[k] * cosf(p); b += w[k] * sinf(p); }
+        e[h] = a * a + b * b;
+        tot += e[h];
+        if (!(h & 1)) even += e[h];
+        float m = sqrtf(e[h]), i = 1.0f / h;
+        saw += m * i; ns += i * i;
+        if (h & 1) { sq += m * i; nq += i * i; tri += m * i * i; nt += i * i * i * i; }
+    }
+    if (tot < 1e-3f) return "Silent";
+    if (e[1] > 0.999f * tot) return "Sine";
+    if (tri * tri > 0.998f * nt * tot) return "Triangle";
+    if (sq * sq > 0.99f * nq * tot) return "Square";
+    if (saw * saw > 0.99f * ns * tot) return "Saw";
+    if (even < 0.01f * tot) return "Hollow";
+    for (int h = 1; h < 64; h++) bright += e[h] * log2f((float)h);
+    bright /= tot;                                 /* the spectrum's centre, octaves above the note */
+    return bright < 0.9f ? "Soft" : bright < 1.8f ? "Warm" : bright < 2.9f ? "Bright" : "Buzzy";
 }
