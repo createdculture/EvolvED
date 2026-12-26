@@ -1,19 +1,43 @@
 {
   "browser_images": "../browser_images",
-  "name": "Morpho-PE",
-  "vendor": "sd88me",
-  "uid": "MrpP",
-  "version": 1001,
-  "so": "morpho_pe.so",
-  "targets": ["armv7", "aarch64"],
+  "name": "EvolvED DSI",
+  "vendor": "Granular Drift",
+  "uid": "GdEv",
+  "version": 100,
+  "so": "evolved_dsi.so",
+  "targets": [
+    "armv7",
+    "aarch64"
+  ],
   "params": "params.json",
   "layout": "layout.conf",
   "art": "html",
-  "defines": {"MODULE_SUBDIR": "\".\"", "HAS_LFO_BPM": 1, "HAS_TRANSPORT": 1, "HAS_DISPLAY_REV": 1, "PARAM_TEXT_MAX": 32},
+  "defines": {
+    "MODULE_SUBDIR": "\".\"",
+    "HAS_LFO_BPM": 1,
+    "HAS_TRANSPORT": 1,
+    "HAS_DISPLAY_REV": 1,
+    "PARAM_TEXT_MAX": 32,
+    "ENGINE_FLOAT": 1
+  },
   "build": {
     "root": "..",
-    "sources": ["src/engine.c", "src/curves.c", "src/syx.c", "src/waves.c", "src/presets.c"],
-    "cflags": ["-Isrc", "-Ianalog", "-O3", "-DPE_DEFAULT_OS=1"],
-    "libs": ["-lm"]
+    "sources": [
+      "src/engine.c",
+      "src/curves.c",
+      "src/syx.c",
+      "src/waves.c",
+      "src/presets.c"
+    ],
+    "cflags": [
+      "-Isrc",
+      "-Ianalog",
+      "-O3",
+      "-DPE_DEFAULT_OS=2",
+      "-D_FILE_OFFSET_BITS=64"
+    ],
+    "libs": [
+      "-lm"
+    ]
   }
 }

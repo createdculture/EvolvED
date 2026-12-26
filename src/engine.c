@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include "engine.h"
 #include "mpc_analog.h"
+#include "curtis.h"
 #include "patch_tab.h"
 #include "curves.h"
 #include "syx.h"
@@ -82,10 +83,7 @@ typedef struct {
     int shape[2], wave[2], hpv, distv, hack;
     float dlen[3], damt[3];
     /* audio state */
-    ma_hb_t dec[2][2];
-    float sync_corr;              /* the part of a hard-sync jump still to add to the next oscillator 1 sample */
-    float bpre[2];                /* last mixer input from the base-rate parts, for the upsampling interpolation */
-    float lad[2][4], ladd[2][4], drift[4], fbuf[2][FBLEN], fbo[2], hpz[2][2][2], hpc[2][5], gate_peak, gate_fade, gate_g0, gain_gate, distg, distcomp, dfb;
+    float fbuf[2][FBLEN], fbo[2], hpz[2][2][2], hpc[2][5], gate_peak, gate_fade, gate_g0, gain_gate, distg, distcomp, dfb;
     int gate_state, gate_hold;
     int fpos, dpos, hp_cur;
     float *dly;
@@ -109,6 +107,9 @@ typedef struct {
     float host_bpm;
     int seq_run, clock_src, transport;
     float waves[PE_NWAVES][PE_WLEN];
+    int fmodel, env_depth, fdrive, ftune;  /* filter: 0 Curtis / 1 Classic; envelope range in semitones; drive 0..100 */
+    filt_cal_t cal;
+    vgroup_t grp[(MAXV + 3) / 4];
     int trim;                      /* output trim: 0..30 = -12..+18 dB */
     int rom_waves;                 /* the 95 ROM waves came from the user's VS ROM images */
     uint8_t wave_from_file[PE_NWAVES];   /* slots a file replaced (the status counts each slot once) */
@@ -616,6 +617,10 @@ static void hpf_design(voice_t *v, int val) {
     v->hp_cur = val;
 }
 
+/* Fixed part tolerances, -1..1: each voice's left and right cutoff, then left and right resonance. No two filters are quite alike. */
+static const float MIS[8][4] = {{-0.62f, 0.41f, 0.3f, -0.55f}, {0.35f, -0.74f, -0.8f, 0.2f}, {0.88f, 0.17f, 0.5f, 0.71f}, {-0.29f, -0.95f, -0.36f, 0.44f},
+    {0.55f, -0.33f, 0.92f, -0.12f}, {-0.81f, 0.69f, -0.21f, -0.9f}, {0.12f, 0.97f, 0.64f, 0.05f}, {-0.46f, -0.08f, -0.67f, 0.83f}};
+
 /* The control tick: modulation sums, then everything the audio loop needs. */
 static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
     int trig = P(s, P_TRIGGER), auto_seq = trig_auto(trig);
@@ -710,9 +715,8 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
         } else v->key[o] = v->tgt;
         if ((v->rng & 0xff) < 3) v->slopv[o] = rnd(&v->rng) * slop;
         v->slop[o] += (v->slopv[o] - v->slop[o]) * 0.002f;
-        v->drift[o] += (rnd(&v->rng) * 0.02f - v->drift[o]) * 0.002f;   /* the VCO's slow thermal wander, a fraction of a cent */
         float key = P(s, of[o][2]) == 200 ? 0 : v->key[o] + xpose;
-        float semis = P(s, of[o][0]) + (P(s, of[o][1]) - 50) / 100.0f + key + s->bend * P(s, P_BEND_RANGE) + d[1 + o] + d[5] + v->slop[o] + v->drift[o] + spread;
+        float semis = P(s, of[o][0]) + (P(s, of[o][1]) - 50) / 100.0f + key + s->bend * P(s, P_BEND_RANGE) + d[1 + o] + d[5] + v->slop[o] + spread;
         v->inc[o] = fminf(pe_note_hz(semis) / FS, 0.49f);
     }
     for (int o = 0; o < 4; o++) v->lvl[o] = clampf(P(s, P_OSC1_LEVEL + 4 * o) + d[6 + o] + d[10], 0, 100) / 100.0f;
@@ -732,15 +736,22 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
     v->rm43 = clampf(P(s, P_RM_43) + d[18], 0, 100) / 100.0f; v->rm34 = clampf(P(s, P_RM_34) + d[19], 0, 100) / 100.0f;
     v->noise = clampf(P(s, P_NOISE_LEVEL) + d[11], 0, 100) / 100.0f;
 
+    const filt_cal_t *K = &s->cal;
     /* lowpass: base + envelope + key tracking (72 = one semitone per note) + split + controllers */
     float envamt = clampf(s99(s, P_LPF_ENV) + dp[48] + dp[51], -99, 99);
-    float cut = s->sm_cut + fenv * envamt / 99.0f * 164 + v->key[0] * P(s, P_LPF_KEY) / 72.0f + d[20] + s->bright * 40;
+    float cut = K->cut_ofs + s->sm_cut * K->cut_scale + fenv * envamt / 99.0f * K->env_range + v->key[0] * P(s, P_LPF_KEY) / 72.0f + d[20] + s->bright * 40;
     float split = clampf(P(s, P_LPF_SPLIT) + d[21], 0, 100) * 0.25f;
     for (int c = 0; c < 2; c++) {
         v->cut_prev[c] = v->cut[c];
-        v->cut[c] = clampf(cut + (c ? -split : split) + d[64 + c], -40, 200);
+        v->cut[c] = clampf(cut + (c ? -split : split) + d[64 + c] + MIS[vi & 7][c] * K->mis_cut, -40, 200);
         float r = clampf(s->sm_res + d[22] + d[66 + c], 0, 100) / 100.0f;
-        v->res[c] = P(s, P_POLES) ? r * 4.5f : r * 12.0f;
+        r *= 1 + MIS[vi & 7][2 + c] * K->mis_res;
+        if (P(s, P_POLES)) {
+            v->res[c] = r * K->k4;
+            /* near self-oscillation the limiting stages pull the peak flat, less towards the top */
+            float r4 = r * r; r4 *= r4;
+            v->cut[c] += K->pull * r4 * clampf(1 - v->cut[c] * (1.0f / 170), 0.1f, 1);
+        } else v->res[c] = K->r2 > 0 ? 2 * powf(K->r2 * 0.5f, r) : r * K->k2;
     }
 
     /* VCA: base level plus envelope (full base level makes the envelope irrelevant) */
@@ -749,9 +760,10 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
     v->vca = clampf(P(s, P_VCA_LEVEL) / 100.0f + aenv * vamt + d[24] / 100.0f, 0, 1);
 
     /* output pan: where the left channel sits (0 = hard left); the right channel mirrors it */
-    float pos = clampf(P(s, P_PAN) + d[25], 0, 6) / 6.0f;
-    v->panl[0] = cosf(pos * 1.5707963f); v->panl[1] = sinf(pos * 1.5707963f);
-    v->panr[0] = v->panl[1]; v->panr[1] = v->panl[0];
+    /* the DSP's own gain pairs (table 0x2002, docs/FIRMWARE.md section 11); modulation moves the first gain up and the other down */
+    static const float PA[7] = {1.0f, 0.7f, 0.6f, 0.5f, 0.4f, 0.3f, 0.0f};
+    float pa = clampf(PA[clampi(P(s, P_PAN), 0, 6)] + d[25] * (0.785f / 4.7f), 0, 1);
+    v->panl[0] = pa; v->panl[1] = 1 - pa; v->panr[0] = 1 - pa; v->panr[1] = pa;
 
     /* tuned feedback, highpass, distortion, delay */
     v->fblen = clampf(FS / pe_note_hz(24 + clampf(P(s, P_FB_FREQ) + d[26], 0, 48)), 2, FBLEN - 2);
@@ -765,7 +777,8 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
     /* The firmware's gain (to 64 dB) and hard clip are kept as they are, but the clipped output is full scale at every setting, so a small
      * turn was a big jump in level. The output is scaled back by 1/sqrt(g^0.6) (a drive stage normalised as in the maze voice): the knob
      * adds harmonics rather than volume. Not in the firmware, which has no such makeup. */
-    v->distcomp = 1.0f / sqrtf(powf(v->distg, 0.6f));   /* the accumulator adds 1/8 to the table entry, which is gain x 16 */
+    v->distcomp = 1.0f / sqrtf(powf(fmaxf(v->distg, 0.25f), 0.6f));   /* floor: modulation can take the gain to 0, and 0 x infinity killed the voice for good */
+      /* the accumulator adds 1/8 to the table entry, which is gain x 16 */
     static const int dt[3] = {P_DLY1_TIME, P_DLY2_TIME, P_DLY3_TIME}, da[3] = {P_DLY1_LEVEL, P_DLY2_LEVEL, P_DLY3_LEVEL};
     for (int k = 0; k < 3; k++) {
         int tv = P(s, dt[k]);
@@ -790,154 +803,193 @@ static float wave_read(const float *w, float ph) {
     return w[i] + f * (w[(i + 1) & (PE_WLEN - 1)] - w[i]);
 }
 
-/* One voice, CTL samples, added into out[] (stereo float). */
-static void voice_audio(pe_t *s, voice_t *v, float *out, int n) {
-    float am = s->sm_am * 0.48f;         /* audio mod: semitones of cutoff per unit of oscillator */
-    /* Ultra (4x) costs about 50 % of a block on the Force with 4 voices and 100 % with 8 (docs/BENCH.md), so more than 4 voices run at 2x;
-     * the voice count only changes with all voices off, so the switch never lands in a held note */
-    const int OS = (s->os == 4 && s->nv > 4) ? 2 : s->os;
-    int four = P(s, P_POLES), grunge = P(s, P_GRUNGE), sync = P(s, P_SYNC);
-    float vol = s->sm_vol / 100.0f;
-    const float *w3 = s->waves[v->wave[0]], *w4 = s->waves[v->wave[1]];
-    for (int i = 0; i < n; i++) {
-        /* digital oscillators (base rate) */
-        float r3 = wave_read(w3, v->ph[2]), r4 = wave_read(w4, v->ph[3]);
-        v->ph[2] += v->inc[2] * (1 + v->fm43 * 4 * v->o4);
-        v->ph[3] += v->inc[3] * (1 + v->fm34 * 4 * v->o3);
-        v->ph[2] -= floorf(v->ph[2]);
-        v->ph[3] -= floorf(v->ph[3]);
-        v->o3 = r3; v->o4 = r4;
-        float o3 = r3 * v->lvl[2] + v->rm43 * r3 * r4, o4 = r4 * v->lvl[3] + v->rm34 * r3 * r4;
-        v->nz = rnd(&v->rng);
-        /* base-rate part of the mixer input: the digital oscillators and both feedback paths */
-        float bnow[2] = {o3 * 0.5f, o4 * 0.5f};
-        float fbg = v->fblvl * 1.02f;
-        for (int c = 0; c < 2; c++) {
-            bnow[c] += v->fbo[c] * fbg + v->dfb * v->fb2;
-            /* the DSP sums these in a 32-bit accumulator and saturates it at full scale; with grunge on it does not saturate, so
-             * the sum wraps round instead (docs/FIRMWARE.md section 7). In this mixer full scale is 0.5. */
-            float x = bnow[c] * 2;
-            x = grunge ? x - 2 * floorf((x + 1) * 0.5f) : clampf(x, -1, 1);
-            bnow[c] = x * 0.5f;
-        }
-        /* The analog section runs OS times oversampled: oscillators 1 and 2 (CEM3340-style), the mixer, the lowpass
-         * (CEM3320-style OTA cascade, each OTA's tanh limiting its own input; zero-delay feedback; resonance from stage 4, or
-         * stage 2 in 2-pole mode) and the VCA's soft saturation; then a half-band decimator brings it back. */
-        float ys[4][2];
-        for (int k = 0; k < OS; k++) {
-            float tt = (i * OS + k + 1) / (float)(n * OS), ti = (k + 1) / (float)OS;
-            float inc1 = v->inc[0] / OS, inc2 = v->inc[1] / OS;
-            float o2 = ma_osc(v->shape[1], v->ph[1], inc2, v->duty[1]);
-            v->ph[1] += inc2;
-            int wrap2 = v->ph[1] >= 1;
-            if (wrap2) v->ph[1] -= 1;
-            float o1 = ma_osc(v->shape[0], v->ph[0], inc1, v->duty[0]) + v->sync_corr;
-            v->sync_corr = 0;
-            v->ph[0] += inc1;
-            if (v->ph[0] >= 1) v->ph[0] -= 1;
-            if (sync && wrap2) {
-                /* hard sync: oscillator 2 wrapped d samples before the next one, resetting oscillator 1 to phase 0 there. The jump
-                 * D is band-limited with the polyBLEP kernels: this sample gets the part before the jump, the next one the rest. */
-                float d = v->ph[1] / inc2, now, next;
-                ma_sync(v->shape[0], v->duty[0], v->ph[0], inc1, d, &now, &next);
-                o1 += now;
-                v->sync_corr = next;
-                v->ph[0] = v->ph[1] * v->inc[0] / v->inc[1];
+/* One voice, one sample: everything after the analog section (the instrument's DSP). a, b: the left and right channel. */
+static inline void voice_dsp(pe_t *s, voice_t *v, float a, float b, float vol, float *out) {
+    (void)s;
+    /* output pan (it feeds the feedback, so one channel can feed back into the other) */
+    float L = a * v->panl[0] + b * v->panr[0], R = a * v->panl[1] + b * v->panr[1];
+    /* tuned feedback lines */
+    v->fbuf[0][v->fpos] = L; v->fbuf[1][v->fpos] = R;
+    float rp = v->fpos - v->fblen;
+    if (rp < 0) rp += FBLEN;
+    int ri = (int)rp & (FBLEN - 1);
+    float rf = rp - floorf(rp);
+    for (int c = 0; c < 2; c++) v->fbo[c] = v->fbuf[c][ri] + rf * (v->fbuf[c][(ri + 1) & (FBLEN - 1)] - v->fbuf[c][ri]);
+    v->fpos = (v->fpos + 1) & (FBLEN - 1);
+    /* highpass (post), distortion (post) with the noise gate keyed from the left channel */
+    if (v->hpv) {
+        float io[2] = {L, R};
+        for (int c = 0; c < 2; c++)
+            for (int k = 0; k < 2; k++) {
+                float *z = v->hpz[c][k], *q = v->hpc[k];
+                float yv = q[0] * io[c] + z[0];
+                z[0] = q[1] * io[c] + q[3] * yv + z[1];
+                z[1] = q[2] * io[c] + q[4] * yv;
+                io[c] = yv;
             }
-            float nz = rnd(&v->rng) * v->noise * 0.5f;
-            float in[2] = {o1 * v->lvl[0] * 0.5f + nz + v->bpre[0] + (bnow[0] - v->bpre[0]) * ti,
-                           o2 * v->lvl[1] * 0.5f + nz + v->bpre[1] + (bnow[1] - v->bpre[1]) * ti};
-            float osc_am[2] = {o1, o2};
-            float g = v->vca_prev + (v->vca - v->vca_prev) * tt;
-            for (int c = 0; c < 2; c++) {
-                float semis = v->cut_prev[c] + (v->cut[c] - v->cut_prev[c]) * tt + am * osc_am[c];
-                float G = lpf_G(OS == 4 ? 2 : OS == 2 ? 1 : 0, semis);
-                /* the pole count as a constant, so each call is unrolled for its 2 or 4 stages (same arithmetic) */
-                float y = four ? ma_ota_lpf(v->lad[c], v->ladd[c], G, v->res[c], 1, in[c]) : ma_ota_lpf(v->lad[c], v->ladd[c], G, v->res[c], 0, in[c]);
-                ys[k][c] = ma_tanh(y * g * 0.8f) * 1.25f;     /* the VCA's OTA saturates softly at large levels */
-            }
-        }
-        v->bpre[0] = bnow[0]; v->bpre[1] = bnow[1];
-        float ab[2];
-        for (int c = 0; c < 2; c++) {
-            if (OS == 1) ab[c] = ys[0][c];
-            else if (OS == 2) ab[c] = ma_hb_dec(&v->dec[c][1], HB_B, MA_HB_B_M, ys[0][c], ys[1][c]);
-            else {
-                float u0 = ma_hb_dec(&v->dec[c][0], HB_A, MA_HB_A_M, ys[0][c], ys[1][c]);
-                float u1 = ma_hb_dec(&v->dec[c][0], HB_A, MA_HB_A_M, ys[2][c], ys[3][c]);
-                ab[c] = ma_hb_dec(&v->dec[c][1], HB_B, MA_HB_B_M, u0, u1);
-            }
-        }
-        float a = ab[0], b = ab[1];
-        /* output pan (it feeds the feedback, so one channel can feed back into the other) */
-        float L = a * v->panl[0] + b * v->panr[0], R = a * v->panl[1] + b * v->panr[1];
-        /* tuned feedback lines */
-        v->fbuf[0][v->fpos] = L; v->fbuf[1][v->fpos] = R;
-        float rp = v->fpos - v->fblen;
-        if (rp < 0) rp += FBLEN;
-        int ri = (int)rp;
-        float rf = rp - ri;
-        for (int c = 0; c < 2; c++) v->fbo[c] = v->fbuf[c][ri] + rf * (v->fbuf[c][(ri + 1) & (FBLEN - 1)] - v->fbuf[c][ri]);
-        v->fpos = (v->fpos + 1) & (FBLEN - 1);
-        /* highpass (post), distortion (post) with the noise gate keyed from the left channel */
-        if (v->hpv) {
-            float io[2] = {L, R};
-            for (int c = 0; c < 2; c++)
-                for (int k = 0; k < 2; k++) {
-                    float *z = v->hpz[c][k], *q = v->hpc[k];
-                    float yv = q[0] * io[c] + z[0];
-                    z[0] = q[1] * io[c] + q[3] * yv + z[1];
-                    z[1] = q[2] * io[c] + q[4] * yv;
-                    io[c] = yv;
-                }
-            L = io[0]; R = io[1];
-        }
-        if (v->distv) {
-            /* the DSP's noise gate, keyed from the left channel before the distortion: open while the sample is at least 122/32768,
-             * held 2048 samples (at 48 kHz) after it drops below, then closed at once, or for a quiet tail (peak up to 409) faded out
-             * linearly over 8192 samples; the gain then multiplies the clipped signal. Measured with the interpreter (FIRMWARE.md 7). */
-            const float k48 = FS / 48000.0f;
-            float lv = fabsf(L) * 32768.0f;
-            if (lv > v->gate_peak) v->gate_peak = lv;
-            if (lv >= 122) {
-                v->gate_state = 1; v->gate_hold = 0;
-                if (v->gate_peak <= 409) v->gate_g0 = fminf(1.0f, (55.0f * v->gate_peak + 1792.0f) / 32768.0f);
-                v->gain_gate = 1;
-            } else if (v->gate_state == 1) {
-                if (++v->gate_hold >= (int)(2048 * k48)) { v->gate_state = 2; v->gate_fade = 8192 * k48; }
-            } else if (v->gate_state == 2) {
-                v->gate_fade -= 1;
-                v->gain_gate = v->gate_fade > 0 ? v->gate_fade / (8192 * k48) * v->gate_g0 : 0;
-                if (v->gate_fade <= 0) { v->gate_state = 0; v->gate_peak = 0; }
-            } else v->gain_gate = 0;
-            L = clampf(L * v->distg, -1, 1) * v->distcomp * v->gain_gate;
-            R = clampf(R * v->distg, -1, 1) * v->distcomp * v->gain_gate;
-        }
-        /* three-tap delay on the summed channels; FB1 back into the delay, FB2 back into the filters */
-        float din = 0.5f * (L + R), dsum = 0;
-        for (int k = 0; k < 3; k++) {
-            if (v->damt[k] <= 0) continue;
-            float p = v->dpos - v->dlen[k];
-            if (p < 0) p += DLEN;
-            int pi = (int)p;
-            float pf = p - pi;
-            float x0 = v->dly[pi], x1 = v->dly[(pi + 1) & (DLEN - 1)];
-            dsum += (x0 + pf * (x1 - x0)) * v->damt[k];
-        }
-        v->dly[v->dpos] = din + ma_tanh(dsum * v->fb1);
-        v->dpos = (v->dpos + 1) & (DLEN - 1);
-        v->dfb = dsum;
-        L += dsum; R += dsum;
-        /* output hack: drops bits, quite rudely */
-        if (v->hack) {
-            /* the mixer's full scale is 0.5 and a program sits well below it, so the 16-bit word is taken as 4x this signal (else the top
-             * settings only ever saw a sample or two of quantiser and sounded like silence); rounding, so there is no DC */
-            float q = (float)(1 << (15 - v->hack)) * 0.25f;
-            L = roundf(L * q) / q; R = roundf(R * q) / q;
-        }
-        out[2 * i] += L * vol;
-        out[2 * i + 1] += R * vol;
+        L = io[0]; R = io[1];
     }
+    if (v->distv) {
+        /* the DSP's noise gate, keyed from the left channel before the distortion: open while the sample is at least 122/32768,
+         * held 2048 samples (at 48 kHz) after it drops below, then closed at once, or for a quiet tail (peak up to 409) faded out
+         * linearly over 8192 samples; the gain then multiplies the clipped signal. Measured with the interpreter (FIRMWARE.md 7). */
+        const float k48 = FS / 48000.0f;
+        float lv = fabsf(L) * 32768.0f;
+        if (lv > v->gate_peak) v->gate_peak = lv;
+        if (lv >= 122) {
+            v->gate_state = 1; v->gate_hold = 0;
+            if (v->gate_peak <= 409) v->gate_g0 = fminf(1.0f, (55.0f * v->gate_peak + 1792.0f) / 32768.0f);
+            v->gain_gate = 1;
+        } else if (v->gate_state == 1) {
+            if (++v->gate_hold >= (int)(2048 * k48)) { v->gate_state = 2; v->gate_fade = 8192 * k48; }
+        } else if (v->gate_state == 2) {
+            v->gate_fade -= 1;
+            v->gain_gate = v->gate_fade > 0 ? v->gate_fade / (8192 * k48) * v->gate_g0 : 0;
+            if (v->gate_fade <= 0) { v->gate_state = 0; v->gate_peak = 0; }
+        } else v->gain_gate = 0;
+        L = clampf(L * v->distg, -1, 1) * v->distcomp * v->gain_gate;
+        R = clampf(R * v->distg, -1, 1) * v->distcomp * v->gain_gate;
+    }
+    /* three-tap delay on the summed channels; FB1 back into the delay, FB2 back into the filters */
+    float din = 0.5f * (L + R), dsum = 0;
+    for (int k = 0; k < 3; k++) {
+        if (v->damt[k] <= 0) continue;
+        float p = v->dpos - v->dlen[k];
+        if (p < 0) p += DLEN;
+        int pi = (int)p & (DLEN - 1);    /* p + DLEN can round up to DLEN */
+        float pf = p - floorf(p);
+        float x0 = v->dly[pi], x1 = v->dly[(pi + 1) & (DLEN - 1)];
+        dsum += (x0 + pf * (x1 - x0)) * v->damt[k];
+    }
+    v->dly[v->dpos] = din + ma_tanh(dsum * v->fb1);
+    v->dpos = (v->dpos + 1) & (DLEN - 1);
+    v->dfb = dsum;
+    L += dsum; R += dsum;
+    /* output hack: drops bits, quite rudely */
+    if (v->hack) {
+        /* the mixer's full scale is 0.5 and a program sits well below it, so the 16-bit word is taken as 4x this signal (else the top
+         * settings only ever saw a sample or two of quantiser and sounded like silence); rounding, so there is no DC */
+        float q = (float)(1 << (15 - v->hack)) * 0.25f;
+        L = roundf(L * q) / q; R = roundf(R * q) / q;
+    }
+    out[0] += L * vol;
+    out[1] += R * vol;
+}
+
+/* Up to four voices (vs[], NULL = lane unused), n <= CTL samples, added into out[] (stereo float). The analog section runs in vector lanes
+ * (curtis.h); the digital oscillators and the DSP effects run per voice around it. */
+static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, int n) {
+    const filt_cal_t *K = &s->cal;
+    const float am = s->sm_am * 0.48f;         /* audio mod: semitones of cutoff per unit of oscillator */
+    const int OS = (s->os == 4 && s->nv > 4) ? 2 : s->os, tab = OS == 4 ? 2 : OS == 2 ? 1 : 0;
+    const int four = P(s, P_POLES), ns = four ? 4 : 2, svf = !four && K->r2 > 0, grunge = P(s, P_GRUNGE), sync = P(s, P_SYNC);
+    const float vol = s->sm_vol / 100.0f, iOS = 1.0f / OS, step = 1.0f / (n * OS);
+    const float comp = four ? K->comp4 : K->comp2, lim = K->in_lim, ilim = 1 / lim;
+    int sh0 = 0, sh1 = 0;
+    if (g->mode != svf * 2 + four) { g->mode = svf * 2 + four; memset(g->f, 0, sizeof g->f); }   /* the states mean different things */
+    v4f inc[2], idt[2], duty[2], lvl[2], res[2], nzl, vca0, dvca, c0[2], dc[2], G[2], dG[2], ratio;
+    v4i pon[2];
+    for (int l = 0; l < 4; l++) {
+        const voice_t *v = vs[l];
+        for (int c = 0; c < 2; c++) {
+            float in1 = v ? v->inc[c] * iOS : 0.01f, d = v ? v->duty[c] : 0.5f;
+            inc[c][l] = in1; idt[c][l] = 1 / in1; duty[c][l] = d; pon[c][l] = d > 0 && d < 1 ? -1 : 0;
+            lvl[c][l] = v ? v->lvl[c] * 0.5f : 0; res[c][l] = v ? v->res[c] : svf ? 1 : 0;
+            float a = v ? v->cut_prev[c] : 0, b = v ? v->cut[c] : 0;
+            c0[c][l] = a; dc[c][l] = (b - a) * step;
+            float ga = lpf_G(tab, a), gb = lpf_G(tab, b);
+            G[c][l] = ga; dG[c][l] = (gb - ga) * step;
+        }
+        if (v) { sh0 = v->shape[0]; sh1 = v->shape[1]; }
+        nzl[l] = v ? v->noise * 0.5f : 0;
+        vca0[l] = v ? v->vca_prev : 0; dvca[l] = v ? (v->vca - v->vca_prev) * step : 0;
+        ratio[l] = inc[0][l] * idt[1][l];
+    }
+    v4f nstep = V4(0);
+    for (int i = 0; i < n; i++) {
+        v4f bn[2] = {V4(0), V4(0)};
+        for (int l = 0; l < 4; l++) {
+            voice_t *v = vs[l];
+            if (!v) continue;
+            /* digital oscillators (base rate) */
+            float r3 = wave_read(s->waves[v->wave[0]], v->ph[2]), r4 = wave_read(s->waves[v->wave[1]], v->ph[3]);
+            v->ph[2] += v->inc[2] * (1 + v->fm43 * 4 * v->o4);
+            v->ph[3] += v->inc[3] * (1 + v->fm34 * 4 * v->o3);
+            v->ph[2] -= floorf(v->ph[2]);
+            v->ph[3] -= floorf(v->ph[3]);
+            v->o3 = r3; v->o4 = r4;
+            float o3 = r3 * v->lvl[2] + v->rm43 * r3 * r4, o4 = r4 * v->lvl[3] + v->rm34 * r3 * r4;
+            float bnow[2] = {o3 * 0.5f, o4 * 0.5f}, fbg = v->fblvl * 1.02f;
+            for (int c = 0; c < 2; c++) {
+                bnow[c] += v->fbo[c] * fbg + v->dfb * v->fb2;
+                /* the DSP saturates this sum at full scale (0.5 here); with grunge on it wraps round instead */
+                float x = bnow[c] * 2;
+                x = grunge ? x - 2 * floorf((x + 1) * 0.5f) : clampf(x, -1, 1);
+                bn[c][l] = x * 0.5f;
+            }
+        }
+        v4f dbn[2] = {(bn[0] - g->bpre[0]) * iOS, (bn[1] - g->bpre[1]) * iOS}, y[2][4];
+        for (int k = 0; k < OS; k++) {
+            nstep += 1.0f;
+            v4f o2 = vosc(sh1, g->ph[1], inc[1], idt[1], duty[1], pon[1]);
+            v4f o1 = vosc(sh0, g->ph[0], inc[0], idt[0], duty[0], pon[0]) + g->sync_corr;
+            g->sync_corr = V4(0);
+            v4f p1 = g->ph[1] + inc[1], p0 = g->ph[0] + inc[0];
+            v4i w2 = p1 >= V4(1);
+            p1 = vsel(w2, p1 - 1.0f, p1);
+            p0 = vsel(p0 >= V4(1), p0 - 1.0f, p0);
+            if (sync && (w2[0] | w2[1] | w2[2] | w2[3])) {
+                /* hard sync: oscillator 2 wrapped d samples ago and resets oscillator 1 there; the jump is band-limited */
+                static const float own[4] = {-2, 0, -1, 2};
+                v4f d = p1 * idt[1], pre = p0 - inc[0] * d;
+                pre = vsel(pre < V4(0), pre + 1.0f, pre);
+                v4f jump = vnaive(sh0, V4(0), duty[0], pon[0]) - vnaive(sh0, pre, duty[0], pon[0]);
+                o1 += vsel(w2, 0.5f * jump * d * d, V4(0));
+                g->sync_corr = vsel(w2, 0.5f * (jump - own[sh0]) * (2.0f * d - d * d - 1.0f), V4(0));
+                v4f rp = p1 * ratio;
+                rp = rp - __builtin_convertvector(__builtin_convertvector(rp, v4i), v4f);
+                p0 = vsel(w2, rp, p0);
+            }
+            g->ph[1] = p1; g->ph[0] = p0;
+            g->rng = g->rng * 1664525u + 1013904223u;
+            v4f nz = __builtin_convertvector((v4i)g->rng, v4f) * (1.0f / 2147483648.0f) * nzl;
+            v4f vg = (vca0 + dvca * nstep) * 0.8f;
+            const v4f osc[2] = {o1, o2};
+            for (int c = 0; c < 2; c++) {
+                g->bpre[c] += dbn[c];
+                v4f in = osc[c] * lvl[c] + nz + g->bpre[c], Gc;
+                if (am > 0) {
+                    v4f sm = c0[c] + dc[c] * nstep + am * osc[c];
+                    for (int l = 0; l < 4; l++) Gc[l] = vs[l] ? lpf_G(tab, sm[l]) : 0.1f;
+                } else Gc = G[c] + dG[c] * nstep;
+                v4f f = svf ? vsvf(&g->f[c], Gc, res[c], lim, ilim, K->stage, K->bias, in)
+                                : ns == 4 ? vlpf(&g->f[c], Gc, res[c], 4, comp, lim, ilim, K->stage, K->bias, in)
+                                : vlpf(&g->f[c], Gc, res[c], 2, comp, lim, ilim, K->stage, K->bias, in);
+                y[c][k] = vtanh(f * vg) * 1.25f;     /* the VCA saturates softly at large levels */
+            }
+        }
+        g->bpre[0] = bn[0]; g->bpre[1] = bn[1];
+        v4f ab[2];
+        for (int c = 0; c < 2; c++) {
+            if (OS == 1) ab[c] = y[c][0];
+            else if (OS == 2) ab[c] = vhb_dec(&g->dec[c][1], HB_B, MA_HB_B_M, y[c][0], y[c][1]);
+            else {
+                v4f u0 = vhb_dec(&g->dec[c][0], HB_A, MA_HB_A_M, y[c][0], y[c][1]);
+                v4f u1 = vhb_dec(&g->dec[c][0], HB_A, MA_HB_A_M, y[c][2], y[c][3]);
+                ab[c] = vhb_dec(&g->dec[c][1], HB_B, MA_HB_B_M, u0, u1);
+            }
+        }
+        for (int l = 0; l < 4; l++) if (vs[l]) voice_dsp(s, vs[l], ab[0][l], ab[1][l], vol, out + 2 * i);
+    }
+}
+
+/* the filter constants in use: the model, with the panel's envelope depth and drive (Curtis only: Classic stays as it was) */
+static void cal_update(pe_t *s) {
+    s->cal = s->fmodel ? CAL_CLASSIC : CAL_CURTIS;
+    if (s->fmodel) return;
+    s->cal.cut_ofs = (float)(s->ftune - 24);
+    s->cal.env_range = (float)s->env_depth;
+    s->cal.in_lim = CAL_CURTIS.in_lim * powf(4.0f, (50 - s->fdrive) / 50.0f);    /* 0: four times cleaner, 100: four times dirtier */
 }
 
 /* ---------------- engine API ---------------- */
@@ -951,6 +1003,12 @@ static void *pe_create(const char *dir) {
     s->clock_src = 1;
     s->os = PE_DEFAULT_OS;
     s->trim = 18;
+    s->env_depth = 99; s->fdrive = 50; s->ftune = 24;
+    cal_update(s);
+    for (int q = 0; q < (MAXV + 3) / 4; q++) for (int l = 0; l < 4; l++) {
+        s->grp[q].rng[l] = 0x2468ACE1u + 7919u * (uint32_t)(q * 4 + l);
+        for (int o = 0; o < 2; o++) s->grp[q].ph[o][l] = (float)(((q * 4 + l) * 37 + o * 11) % 100) / 100.0f;
+    }
     s->rng = 0x13579BDFu;
     for (int i = 0; i < MAXV; i++) {
         s->v[i].dly = calloc(DLEN, sizeof(float));
@@ -970,6 +1028,22 @@ static void *pe_create(const char *dir) {
         mkdir(sub, 0755);
         scan_dir(s, dir);
         scan_dir(s, sub);
+        /* The user's files outside the plugin folder, so an update (which replaces that folder) leaves them alone:
+         * <drive>/MPC Documents/EvolvED DSI. Else, if there is nothing yet, whatever Morpho-PE already has next door. */
+        snprintf(sub, sizeof sub, "%s/../../MPC Documents", dir);
+        DIR *md = opendir(sub);
+        if (md) {
+            closedir(md);
+            snprintf(sub, sizeof sub, "%s/../../MPC Documents/EvolvED DSI", dir);
+            mkdir(sub, 0755);
+            scan_dir(s, sub);
+        }
+        int nw = 0;
+        for (int w = 0; w < PE_NWAVES; w++) nw += s->wave_from_file[w];
+        if (s->nbanks == 1 && !nw) {
+            snprintf(sub, sizeof sub, "%s/../sd88me - VST - Morpho-PE/SYSEX", dir);
+            scan_dir(s, sub);
+        }
     }
     load_bank(s, 0);
     select_program(s, 0);
@@ -1054,8 +1128,7 @@ static unsigned ftz_on(void) { return 0; }
 static void ftz_off(unsigned f) { (void)f; }
 #endif
 
-static void pe_render(void *h, int16_t *out, int frames) {
-    pe_t *s = h;
+static void render_float(pe_t *s, float *out, int frames) {
     unsigned fpcr = ftz_on();
     float buf[2 * CTL];
     float sps = steps_per_sec(s);
@@ -1080,14 +1153,23 @@ static void pe_render(void *h, int16_t *out, int frames) {
             s->sm_am += ((float)P(s, P_LPF_AUDIOMOD) - s->sm_am) * ks; s->sm_fb += ((float)P(s, P_FB_LEVEL) - s->sm_fb) * ks;
         }
         memset(buf, 0, sizeof buf);
-        for (int i = 0; i < s->nv; i++) {
-            voice_t *v = &s->v[i];
-            voice_control(s, v, i, sps);
-            if (!v->sounding && !(i == 0 && v->seq.running)) continue;
-            voice_audio(s, v, buf, n);
-            if (!v->gated && v->env[1].st == ST_IDLE && v->env[0].st == ST_IDLE && !v->seq.running && P(s, P_VCA_LEVEL) == 0 &&
-                P(s, P_FB_LEVEL) == 0 && v->damt[0] + v->damt[1] + v->damt[2] == 0)
-                v->sounding = 0;
+        for (int q = 0; q < s->nv; q += 4) {
+            voice_t *vs[4] = {0};
+            int any = 0;
+            for (int i = q; i < q + 4 && i < s->nv; i++) {
+                voice_t *v = &s->v[i];
+                voice_control(s, v, i, sps);
+                if (!v->sounding && !(i == 0 && v->seq.running)) continue;
+                vs[i - q] = v; any = 1;
+            }
+            if (!any) continue;
+            group_audio(s, &s->grp[q / 4], vs, buf, n);
+            for (int l = 0; l < 4; l++) {
+                voice_t *v = vs[l];
+                if (v && !v->gated && v->env[1].st == ST_IDLE && v->env[0].st == ST_IDLE && !v->seq.running && P(s, P_VCA_LEVEL) == 0 &&
+                    P(s, P_FB_LEVEL) == 0 && v->damt[0] + v->damt[1] + v->damt[2] == 0)
+                    v->sounding = 0;
+            }
         }
         /* 9 dB of headroom for chords, then the output trim (+6 dB by default); peaks above 0.7 are folded in with a soft knee so a loud
          * program or a chord limits gently instead of clipping hard */
@@ -1095,10 +1177,20 @@ static void pe_render(void *h, int16_t *out, int frames) {
         for (int i = 0; i < 2 * n; i++) {
             float x = buf[i] * g, a = fabsf(x);
             if (a > 0.7f) { a = 0.7f + 0.3f * ma_tanh((a - 0.7f) * (1.0f / 0.3f)); x = x < 0 ? -a : a; }
-            out[2 * f + i] = (int16_t)lrintf(x * 32767);
+            out[2 * f + i] = x;
         }
     }
     ftz_off(fpcr);
+}
+/* the plugin wrapper takes float (ENGINE_FLOAT); the 16-bit entry stays for the kit's offline tests */
+void mpc_engine_float(void *h, const float *in, float *out, int frames) { (void)in; render_float(h, out, frames); }
+static void pe_render(void *h, int16_t *out, int frames) {
+    float b[256];
+    for (int f = 0; f < frames; f += 128) {
+        int n = frames - f < 128 ? frames - f : 128;
+        render_float(h, b, n);
+        for (int i = 0; i < 2 * n; i++) out[2 * f + i] = (int16_t)lrintf(clampf(b[i], -1, 1) * 32767);
+    }
 }
 
 /* ---------------- parameters ---------------- */
@@ -1166,7 +1258,17 @@ static void pe_set_param(void *h, const char *k, const char *val) {
         patch_clamp(s->patch);
         const char *nm = hx + 2 * NPATCH;
         if (*nm == ' ') nm++;
-        snprintf(s->name, sizeof s->name, "%s", nm);
+        snprintf(s->name, sizeof s->name, "%.*s", (int)strcspn(nm, "\n"), nm);
+        int q[9];
+        const char *ex = strstr(nm, "\n@ ");
+        if (ex && sscanf(ex, "\n@ %d %d %d %d %d %d %d %d %d", q, q + 1, q + 2, q + 3, q + 4, q + 5, q + 6, q + 7, q + 8) == 9) {
+            s->os = q[0] == 4 ? 4 : q[0] == 1 ? 1 : 2;
+            q[1] = clampi(q[1], 1, MAXV);
+            if (q[1] != s->nv) { all_off(s); s->nv = q[1]; }
+            s->trim = clampi(q[2], 0, 30); s->seq_run = clampi(q[3], 0, 2); s->clock_src = clampi(q[4], 0, 1);
+            s->fmodel = clampi(q[5], 0, 1); s->env_depth = clampi(q[6], 40, 170); s->fdrive = clampi(q[7], 0, 100); s->ftune = clampi(q[8], 0, 48);
+            cal_update(s);
+        }
         if (b >= 0 && b < s->nbanks && b != s->cur_bank) load_bank(s, b);
         s->cur_prog = clampi(p, 0, 127);
         s->browse_page = s->cur_prog / PROG_SLOTS;
@@ -1198,6 +1300,10 @@ static void pe_set_param(void *h, const char *k, const char *val) {
     else if (!strcmp(k, "clock_src")) s->clock_src = clampi(x, 0, 1);
     else if (!strcmp(k, "seq_reset")) { if (x) for (int v = 0; v < s->nv; v++) seq_reset(&s->v[v].seq); }
     else if (!strcmp(k, "trim")) s->trim = clampi(x, 0, 30);
+    else if (!strcmp(k, "filter_model")) { s->fmodel = clampi(x, 0, 1); cal_update(s); }
+    else if (!strcmp(k, "env_depth")) { s->env_depth = clampi(x, 40, 170); cal_update(s); }
+    else if (!strcmp(k, "filter_tune")) { s->ftune = clampi(x, 0, 48); cal_update(s); }
+    else if (!strcmp(k, "filter_drive")) { s->fdrive = clampi(x, 0, 100); cal_update(s); }
     else if (!strcmp(k, "quality")) s->os = clampi(x, 0, 2) == 0 ? 1 : x == 1 ? 2 : 4;
     else if (!strcmp(k, "voices")) { int n = clampi(x, 1, MAXV); if (n != s->nv) { all_off(s); s->nv = n; } }
     else if (!strcmp(k, "lfo_bpm")) s->host_bpm = (float)atof(val);
@@ -1210,6 +1316,8 @@ static int pe_get_param(void *h, const char *k, char *b, int n) {
         int o = snprintf(b, (size_t)n, "PE1 %d %d ", s->cur_bank, s->cur_prog);
         for (int i = 0; i < NPATCH && o + 3 < n; i++) o += snprintf(b + o, (size_t)(n - o), "%02x", s->patch[i]);
         if (o < n) o += snprintf(b + o, (size_t)(n - o), " %s", s->name);
+        /* the settings outside the program: absent in a Morpho-PE state, which still loads */
+        if (o < n) o += snprintf(b + o, (size_t)(n - o), "\n@ %d %d %d %d %d %d %d %d %d", s->os, s->nv, s->trim, s->seq_run, s->clock_src, s->fmodel, s->env_depth, s->fdrive, s->ftune);
         return o + 1;
     }
     if (!strcmp(k, "display_rev")) return snprintf(b, (size_t)n, "%d", s->display_rev) + 1;
@@ -1220,6 +1328,7 @@ static int pe_get_param(void *h, const char *k, char *b, int n) {
         int i = find_key(base);
         if (i >= 0) return format_value(s, i, b, n);
         if (!strcmp(base, "trim")) return snprintf(b, (size_t)n, "%+d dB", s->trim - 12) + 1;
+        if (!strcmp(base, "filter_tune")) return snprintf(b, (size_t)n, "%+d", s->ftune - 24) + 1;
         if (!strcmp(base, "browse_bank_index")) return snprintf(b, (size_t)n, "%d", s->browse_bank + 1) + 1;
         if (!strcmp(base, "patch_page_index")) return snprintf(b, (size_t)n, "%d", s->browse_page + 1) + 1;
         if (!strcmp(base, "bank")) return snprintf(b, (size_t)n, "%d %s", s->cur_bank + 1, s->banks[s->cur_bank].name) + 1;
@@ -1258,6 +1367,10 @@ static int pe_get_param(void *h, const char *k, char *b, int n) {
     if (!strcmp(k, "seq_reset")) return snprintf(b, (size_t)n, "0") + 1;
     if (!strcmp(k, "voices")) return snprintf(b, (size_t)n, "%d", s->nv) + 1;
     if (!strcmp(k, "trim")) return snprintf(b, (size_t)n, "%d", s->trim) + 1;
+    if (!strcmp(k, "filter_model")) return snprintf(b, (size_t)n, "%d", s->fmodel) + 1;
+    if (!strcmp(k, "env_depth")) return snprintf(b, (size_t)n, "%d", s->env_depth) + 1;
+    if (!strcmp(k, "filter_tune")) return snprintf(b, (size_t)n, "%d", s->ftune) + 1;
+    if (!strcmp(k, "filter_drive")) return snprintf(b, (size_t)n, "%d", s->fdrive) + 1;
     if (!strcmp(k, "quality")) return snprintf(b, (size_t)n, "%d", s->os == 4 ? 2 : s->os == 2 ? 1 : 0) + 1;
     if (!strcmp(k, "status")) {
         int nw = 0;

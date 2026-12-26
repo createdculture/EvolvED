@@ -90,7 +90,7 @@ def mid(b): return b[1] + b[3] // 2
 def right(b): return b[0] + b[2]
 def bottom(b): return b[1] + b[3]
 
-HEADER = """# Morpho-PE skin: an ultramarine plate with rounded blue sections, black pointer knobs, red LEDs, a grey LCD and amber
+HEADER = """# EvolvED DSI skin (from Morpho-PE): an ultramarine plate with rounded blue sections, black pointer knobs, red LEDs, a grey LCD and amber
 # signal-flow lines, drawn as our own motif (no logos, no traced panel art). Written by tools/gen_layout.py: do not edit.
 theme_bg=1c2b93
 theme_panel=2b47d6
@@ -188,11 +188,12 @@ def main():
     fl.label(20, 220, "NOISE")
     fl.line((22, 240), (150, 240), dot=False)
     fl.line((220, bottom(bl)), (220, ba[1]))
-    fl.line((right(ba), mid(ba)), (1255, mid(ba)))
-    fl.label(1255, mid(ba) - 15, "HIGH PASS", "end")
+    fm, bm = section(850, Y(0) + 320, "FILTER MODEL", [[("MODEL", "^filter_model"), ("TUNE", "filter_tune")],
+                      [("ENV DEPTH", "env_depth"), ("DRIVE", "filter_drive")]])
+    fl.line((right(ba), mid(ba)), (825, mid(ba)))
+    fl.label(832, mid(ba) - 15, "HIGH PASS", "end")
     fl.write()
-    wordmark(860, Y(3) + 20, 360, 100)
-    qlinks("Filter", lp + ["vca_level", "vca_env", "vca_vel", "volume"])
+    qlinks("Filter", lp + ["filter_tune", "env_depth", "filter_drive", "volume"])
     qlinks("Amp", am[:3] + am[4:] + ["lpf_freq", "lpf_res", "lpf_env", "fenv_a", "fenv_d", "fenv_s", "fenv_r", "volume", "pan"])
 
     # ---- FX: high pass, tuned feedback, distortion, delay, output hack, voice volume, in the panel's order

@@ -1,5 +1,5 @@
 {
- "name": "Morpho-PE",
+ "name": "EvolvED DSI",
  "params": [
   {
    "key": "osc1_freq",
@@ -3934,6 +3934,40 @@
    "min": 0,
    "max": 30,
    "default": 18,
+   "display": "int",
+   "dynamic_display": true
+  },
+  {
+   "key": "filter_model",
+   "name": "Filter Model",
+   "options": [
+    "Curtis",
+    "Classic"
+   ],
+   "default": 0
+  },
+  {
+   "key": "env_depth",
+   "name": "Env Depth",
+   "min": 40,
+   "max": 170,
+   "default": 99,
+   "display": "int"
+  },
+  {
+   "key": "filter_drive",
+   "name": "Filter Drive",
+   "min": 0,
+   "max": 100,
+   "default": 50,
+   "display": "int"
+  },
+  {
+   "key": "filter_tune",
+   "name": "Filter Tune",
+   "min": 0,
+   "max": 48,
+   "default": 24,
    "display": "int",
    "dynamic_display": true
   }
