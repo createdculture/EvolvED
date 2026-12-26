@@ -64,7 +64,7 @@ and the open items.
 The instrument's three update files (main CPU, voice CPU, DSP) are public. They were decoded offline with tools in `tools/fw/`
 (an update-format decoder, an ADSP-219x disassembler and interpreter, PIC18 and dsPIC disassemblers) and read against the manual.
 **Nothing from them is stored here**: the engine holds formulas and short breakpoint lists fitted to what they contain, each
-documented with its numbers in [docs/FIRMWARE.md](docs/FIRMWARE.md); the tools re-derive everything from your own files.
+documented with its numbers in [docs/FIRMWARE.md](FIRMWARE.md); the tools re-derive everything from your own files.
 
 | Part | Source | Closeness |
 |---|---|---|
