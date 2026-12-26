@@ -746,12 +746,20 @@ static void voice_control(pe_t *s, voice_t *v, int vi, float sps) {
         v->cut[c] = clampf(cut + (c ? -split : split) + d[64 + c] + MIS[vi & 7][c] * K->mis_cut, -40, 200);
         float r = clampf(s->sm_res + d[22] + d[66 + c], 0, 100) / 100.0f;
         r *= 1 + MIS[vi & 7][2 + c] * K->mis_res;
-        if (P(s, P_POLES)) {
-            v->res[c] = r * K->k4;
-            /* near self-oscillation the limiting stages pull the peak flat, less towards the top */
-            float r4 = r * r; r4 *= r4;
-            v->cut[c] += K->pull * r4 * clampf(1 - v->cut[c] * (1.0f / 170), 0.1f, 1);
-        } else v->res[c] = K->r2 > 0 ? 2 * powf(K->r2 * 0.5f, r) : r * K->k2;
+        v->res[c] = r * (P(s, P_POLES) ? K->k4 : K->k2);
+        /* the knob is calibrated where the filter self-oscillates, which is below the pole frequency */
+        if (K->chip) {
+            float up = K->pull;
+            if (P(s, P_POLES) && v->res[c] > 4) {
+                /* the saturation is one sample late (curtis.h vchip), so at high cutoffs the oscillation lands sharp: measured, per 12
+                 * semitones from 24 at 2x, taken off as resonance passes the oscillation threshold */
+                static const float SHARP[11] = {0.2f, 0.35f, 0.5f, 0.73f, 1.2f, 1.97f, 3.0f, 4.15f, 3.3f, 3.3f, 3.3f};
+                float x = clampf((v->cut[c] + (s->os == 1 ? 12 : s->os == 4 ? -12 : 0) - 24) / 12.0f, 0, 9.99f);
+                int i = (int)x;
+                up -= (SHARP[i] + (SHARP[i + 1] - SHARP[i]) * (x - i)) * clampf((v->res[c] - 4) / 1.05f, 0, 1);
+            }
+            v->cut[c] = fminf(v->cut[c] + up, 200);
+        }
     }
 
     /* VCA: base level plus envelope (full base level makes the envelope irrelevant) */
@@ -882,11 +890,11 @@ static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, 
     const filt_cal_t *K = &s->cal;
     const float am = s->sm_am * 0.48f;         /* audio mod: semitones of cutoff per unit of oscillator */
     const int OS = (s->os == 4 && s->nv > 4) ? 2 : s->os, tab = OS == 4 ? 2 : OS == 2 ? 1 : 0;
-    const int four = P(s, P_POLES), ns = four ? 4 : 2, svf = !four && K->r2 > 0, grunge = P(s, P_GRUNGE), sync = P(s, P_SYNC);
+    const int four = P(s, P_POLES), ns = four ? 4 : 2, chip = K->chip, grunge = P(s, P_GRUNGE), sync = P(s, P_SYNC);
     const float vol = s->sm_vol / 100.0f, iOS = 1.0f / OS, step = 1.0f / (n * OS);
     const float comp = four ? K->comp4 : K->comp2, lim = K->in_lim, ilim = 1 / lim;
     int sh0 = 0, sh1 = 0;
-    if (g->mode != svf * 2 + four) { g->mode = svf * 2 + four; memset(g->f, 0, sizeof g->f); }   /* the states mean different things */
+    if (g->mode != chip * 2 + four) { g->mode = chip * 2 + four; memset(g->f, 0, sizeof g->f); }   /* the states mean different things */
     v4f inc[2], idt[2], duty[2], lvl[2], res[2], nzl, vca0, dvca, c0[2], dc[2], G[2], dG[2], ratio;
     v4i pon[2];
     for (int l = 0; l < 4; l++) {
@@ -894,7 +902,7 @@ static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, 
         for (int c = 0; c < 2; c++) {
             float in1 = v ? v->inc[c] * iOS : 0.01f, d = v ? v->duty[c] : 0.5f;
             inc[c][l] = in1; idt[c][l] = 1 / in1; duty[c][l] = d; pon[c][l] = d > 0 && d < 1 ? -1 : 0;
-            lvl[c][l] = v ? v->lvl[c] * 0.5f : 0; res[c][l] = v ? v->res[c] : svf ? 1 : 0;
+            lvl[c][l] = v ? v->lvl[c] * 0.5f : 0; res[c][l] = v ? v->res[c] : 0;
             float a = v ? v->cut_prev[c] : 0, b = v ? v->cut[c] : 0;
             c0[c][l] = a; dc[c][l] = (b - a) * step;
             float ga = lpf_G(tab, a), gb = lpf_G(tab, b);
@@ -962,7 +970,7 @@ static void group_audio(pe_t *s, vgroup_t *g, voice_t *const vs[4], float *out, 
                     v4f sm = c0[c] + dc[c] * nstep + am * osc[c];
                     for (int l = 0; l < 4; l++) Gc[l] = vs[l] ? lpf_G(tab, sm[l]) : 0.1f;
                 } else Gc = G[c] + dG[c] * nstep;
-                v4f f = svf ? vsvf(&g->f[c], Gc, res[c], lim, ilim, K->stage, K->bias, in)
+                v4f f = chip ? vchip(&g->f[c], Gc, res[c], ns, lim, ilim, in)
                                 : ns == 4 ? vlpf(&g->f[c], Gc, res[c], 4, comp, lim, ilim, K->stage, K->bias, in)
                                 : vlpf(&g->f[c], Gc, res[c], 2, comp, lim, ilim, K->stage, K->bias, in);
                 y[c][k] = vtanh(f * vg) * 1.25f;     /* the VCA saturates softly at large levels */

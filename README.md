@@ -1,4 +1,4 @@
-# EvolvED DSI 0.1.0 (test build), by Granular Drift
+# EvolvED DSI 0.1.1 (test build), by Granular Drift
 
 A fork of **[Morpho-PE](https://github.com/sd88me/mpc-vst-morpho-PE) by sd88me**, whose work this is built on: the program format, the
 firmware measurements, the DSP section, the sequencer and the screens. Licence: GPL-3.0-or-later, as the original (see LICENSE). If you
@@ -7,7 +7,9 @@ Not affiliated with or endorsed by Dave Smith Instruments or Sequential.
 
 Changed on 2026-12-25 from Morpho-PE 1.0.4:
 - New analog section (src/curtis.h), four voices at once in NEON; High 2x is the default quality
-- Rebuilt 2-pole filter; 4-pole resonance in tune; small left/right filter differences
+- 0.1.1: filter rebuilt after the voice chip's circuit as documented by [Bluebox](https://github.com/zerosize-audio/bluebox) (Nikita
+  Griaznov, MIT/Apache-2.0): level bass at any resonance, mild 2-pole resonance. 0.1.0's own 2-pole design was wrong and is gone
+- Small left/right filter differences
 - FILTER tab: Model (Curtis / Classic), Tune, Env Depth, Drive
 - Digitally clocked oscillators without drift (Osc Slop still adds it)
 - Output pan uses the instrument's own gain table; 32-bit float output

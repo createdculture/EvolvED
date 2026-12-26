@@ -3,7 +3,7 @@
   "name": "EvolvED DSI",
   "vendor": "Granular Drift",
   "uid": "GdEv",
-  "version": 100,
+  "version": 101,
   "so": "evolved_dsi.so",
   "targets": [
     "armv7",

@@ -42,15 +42,14 @@ typedef struct {
     float bias;            /* input asymmetry: even harmonics */
     float mis_cut, mis_res;/* left/right filter spread: semitones, fraction */
     float cut_ofs, cut_scale; /* cutoff knob: semitone offset, semitones a step */
-    float r2;              /* > 0: the 2-pole mode is a state-variable pair whose damping falls from 2 to this at Resonance 100;
-                            * 0: two cascaded poles with plain feedback (Classic), which moves the corner up and loses the bass */
-    float pull;            /* semitones the limiting stages pull a self-oscillating 4-pole flat, given back */
+    int chip;              /* 1: the chip's own loop (vchip), 0: Classic (vlpf) */
+    float pull;            /* semitones from the calibrated note (where it self-oscillates) up to the pole frequency */
 } filt_cal_t;
 
 /* CLASSIC is Morpho-PE's filter, for comparison. CURTIS is this fork's; its numbers are provisional until fitted to recordings
  * of the instrument (docs/CALIBRATION.md says which are measured, reasoned or guessed). */
 static const filt_cal_t CAL_CLASSIC = {164, 4.5f, 12, 0.35f, 0.1f, 3.0f, 1.0f, 0, 0, 0, 0, 1, 0, 0};
-static const filt_cal_t CAL_CURTIS = {99, 4.5f, 12, 0.12f, 0.05f, 1.8f, 1.0f, 0.04f, 0.18f, 0.015f, 0, 1, 0.12f, 0.75f};
+static const filt_cal_t CAL_CURTIS = {99, 5.05f, 5.05f, 1, 1, 1.42f, 1, 0, 0.18f, 0.015f, 0, 1, 1, 5.06f};
 
 /* ---- four-lane half-band decimator (coefficients from mpc_analog.h) ---- */
 typedef struct { v4f z[128]; int p; } vhb_t;
@@ -132,20 +131,29 @@ static inline v4f vlpf(vlpf_t *f, v4f G0, v4f k, int ns, float comp, float lim, 
     return x;
 }
 
-/* 2-pole: a state-variable lowpass. The corner stays where the knob puts it and the bass stays level as resonance rises; a loud
- * resonance damps itself, and it never self-oscillates. R: damping (2 = none of the peak, small = a sharp one). */
-static inline v4f vsvf(vlpf_t *f, v4f G0, v4f R, float lim, float ilim, float stage, float bias, v4f in) {
-    v4f g = G0 * vrcp(1.0f - G0);
-    v4f x = lim * (vtanh(in * ilim + bias) - bias * (1.0f - bias * bias * (1.0f / 3)));
-    v4f q = f->st[0] * f->st[0];
-    R += 0.35f * stage * q * vrcp(1.0f + q);
-    v4f hp = (x - (R + g) * f->st[0] - f->st[1]) * vrcp(1.0f + g * (R + g));
-    v4f v = g * hp, bp = v + f->st[0];
-    f->st[0] = bp + v;
-    v = g * bp;
-    v4f lp = v + f->st[1];
-    f->st[1] = lp + v;
-    return lp;
+/* The voice chip's filter as its circuit works (Bluebox's reading of the CEM3396/3397 and the Evolver's board, docs/CALIBRATION.md):
+ * the resonance pair amplifies output MINUS input, so the bass keeps its level at any resonance; the pair and every cell are bare
+ * differential pairs that saturate at the same small voltage (lim, 2 kT/q). In 2-pole mode the same loop runs round two cells: the corner
+ * rises with resonance, the peak stays small, and it cannot oscillate. */
+static inline v4f vchip(vlpf_t *f, v4f G0, v4f k, int ns, float lim, float ilim, v4f in) {
+    v4f Gs[4], a = V4(1), b = V4(0);
+    for (int j = 0; j < ns; j++) {
+        v4f n = f->nl[j], ng = n * G0;
+        Gs[j] = G0 * (1.0f - n) * (1.0f + ng * (1.0f + ng));
+        b = Gs[j] * b + (1.0f - Gs[j]) * f->st[j];
+        a *= Gs[j];
+    }
+    /* output predicted without delay, then the feedback pair's saturation applied to it */
+    v4f y = (a * in * (1.0f + k) + b) * vrcp(1.0f + k * a);
+    v4f x = in - k * lim * vtanh((y - in) * ilim);
+    for (int j = 0; j < ns; j++) {
+        v4f vv = (x - f->st[j]) * Gs[j], yy = vv + f->st[j];
+        f->st[j] = yy + vv;
+        v4f d = (x - yy) * ilim, q = d * d;
+        f->nl[j] = q * vrcp(3.0f + q);      /* 1 - tanh(d)/d */
+        x = yy;
+    }
+    return x;
 }
 
 /* the state of four voices' analog sections */
