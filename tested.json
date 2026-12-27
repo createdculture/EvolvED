@@ -4,6 +4,13 @@
   "device": "Akai Force",
   "firmware": "MPC OS 3.11",
   "date": "2026-12-26",
-  "note": "Under the working name EvolvED DSI: installed and played by the maintainer. 0.2.0 has the same sound engine; not yet run on a device."
+  "note": "Under the working name EvolvED DSI: installed and played by the maintainer."
+ },
+ {
+  "version": "0.2.0",
+  "device": "Akai Force",
+  "firmware": "MPC OS 3.11",
+  "date": "2026-12-26",
+  "note": "Release zip installed by the maintainer; plays, and all of the user's own waves load."
  }
 ]
