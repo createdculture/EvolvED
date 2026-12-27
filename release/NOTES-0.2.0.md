@@ -9,7 +9,7 @@ It is a fork of [Morpho-PE](https://github.com/sd88me/mpc-vst-morpho-PE) 1.0.4 b
 - **Controls that respond like the instrument:** cutoff, resonance, envelope amounts and sustains, velocity, oscillator and noise levels, LFO polarity and filter split
 - **Clean, then it bites:** loud voices stay clean up to the converters' limit and then clip, instead of softening early
 - **Tuned feedback at the right pitch**, including the small delay the hardware adds to the loop
-- **Closer overall:** across 24 random factory programs, the typical tone difference from the firmware reference fell from 6.1 dB to 2.4 dB ([method and limits](https://github.com/createdculture/EvolvED/blob/main/docs/CALIBRATION.md))
+- **Closer overall:** across 24 random factory programs, the typical tone difference from the firmware reference fell from 6.1 dB to 2.4 dB ([method and limits](https://github.com/createdculture/mpc-vst-morpho-PE/blob/main/docs/CALIBRATION.md))
 - New filter controls: Tune, Env Depth and Drive
 
 ### Waves
@@ -38,7 +38,7 @@ python3 tools/mpc_remote.py <device address> update EvolvED-0.2.0.zip
 
 Add `--drive N` for an external drive.
 
-**No factory programs, waves or firmware are included.** Without your own files, you get eight built-in sounds and a set of open stand-in waves. To add banks or waves you own, put them in `MPC Documents/EvolvED` and reload the project. The [README](https://github.com/createdculture/EvolvED#your-own-sounds-and-waves) lists the supported files.
+**No factory programs, waves or firmware are included.** Without your own files, you get eight built-in sounds and a set of open stand-in waves. To add banks or waves you own, put them in `MPC Documents/EvolvED` and reload the project. The [README](https://github.com/createdculture/mpc-vst-morpho-PE#your-own-sounds-and-waves) lists the supported files.
 
 ## Good to know
 - Installed and played on an Akai Force with MPC OS 3.11. The zip also contains a 64-bit version for newer MPCs, which **has not been tried on a device**
@@ -47,6 +47,6 @@ Add `--drive N` for an external drive.
 - Please open an issue for crackles, stuck notes or programs that sound wrong. Include your device, MPC OS version and the Voices and Quality settings
 
 ## Credits
-**sd88me** (Morpho-PE), **Nikita Griaznov** ([Bluebox](https://github.com/zerosize-audio/bluebox)), the **[open-mpc](https://github.com/open-mpc/mpc-vst-plugins)** contributors, and **Granular Drift** (EvolvED). Made with the help of Claude. Full list: [CREDITS.md](https://github.com/createdculture/EvolvED/blob/main/CREDITS.md). Licence: GPL-3.0-or-later.
+**sd88me** (Morpho-PE), **Nikita Griaznov** ([Bluebox](https://github.com/zerosize-audio/bluebox)), the **[open-mpc](https://github.com/open-mpc/mpc-vst-plugins)** contributors, and **Granular Drift** (EvolvED). Made with the help of Claude. Full list: [CREDITS.md](https://github.com/createdculture/mpc-vst-morpho-PE/blob/main/CREDITS.md). Licence: GPL-3.0-or-later.
 
 EvolvED is an independent project, not affiliated with or endorsed by Sequential, Dave Smith Instruments, Focusrite, Akai Professional or inMusic.
